@@ -599,7 +599,7 @@ def model_name(cfg: dict, seeds: int = 1) -> str:
 
 
 def cmd_compare(a: argparse.Namespace) -> None:
-    folds = sorted(Path(a.folds).glob("*/fold.json"))
+    folds = sorted(Path(a.folds).rglob("fold.json"))  # a single artifact lands without its own folder
     nn_folds = [json.loads(f.read_text()) for f in folds]
     nn_preds = seed_average(
         [
