@@ -719,20 +719,6 @@ def cmd_compare(a: argparse.Namespace) -> None:
         )
 
 
-def cmd_fetch(a: argparse.Namespace) -> None:
-    """Download everything the folds read, once per run: dozens of parallel jobs each downloading the dataset
-    exceed the Hub's request limit (1,000 per 5 minutes), so the workflow shares this copy with them."""
-    from t2.features import eod, extra
-    from t2.news import embed
-
-    root = Path(a.data)
-    eod.fetch(root, fno=True)
-    extra.fetch_news(root)
-    embed.fetch(root, table="news_emb")
-    size = sum(f.stat().st_size for f in root.rglob("*") if f.is_file())
-    print(f"{root}: {size / 1e9:.2f} GB", flush=True)
-
-
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -755,8 +741,6 @@ def main(argv: list[str] | None = None) -> int:
     lv.add_argument("--steps", type=int, help="override the promoted setup's training steps")
     lv.add_argument("--budget-min", type=float, help="stop training after this many minutes of the job")
     lv.add_argument("--publish", action="store_true")
-    fe = sub.add_parser("fetch", help="download the data the folds read (shared with the training jobs)")
-    fe.add_argument("--data", default="data/hf")
     c = sub.add_parser("compare")
     c.add_argument("--folds", required=True)
     c.add_argument("--publish", action="store_true")
@@ -767,7 +751,7 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument("--offline", action="store_true")
         p.add_argument("--out", required=True)
     a = ap.parse_args(argv)
-    {"fold": cmd_fold, "compare": cmd_compare, "live": cmd_live, "fetch": cmd_fetch}[a.cmd](a)
+    {"fold": cmd_fold, "compare": cmd_compare, "live": cmd_live}[a.cmd](a)
     return 0
 
 

@@ -63,7 +63,7 @@ jobs:
       - name: Download the dataset tables the folds read
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
-        run: uv run python -m t2.models.neural fetch --data data/hf
+        run: uv run python -m t2.models.seqdata fetch data/hf
       - uses: actions/upload-artifact@v6
         with:
           name: neural-data
