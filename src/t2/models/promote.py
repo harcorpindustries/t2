@@ -1,4 +1,4 @@
-"""Automatic promotion: the cash book always trades the best tested setup.
+"""Automatic promotion: each book (cash, futures) always trades the best tested setup.
 
 After every full neural comparison (neural workflow) the candidates of that run are:
   LightGBM alone (weight 0), the neural model alone (weight 1) and the rank blends (weights 0.5, 0.25).
@@ -10,11 +10,11 @@ Rule (the top-3 cash-book return is too noisy to rank models, so it is not used)
   3. promoted when its IC beats the live setup's by more than MARGIN and it is a different setup; after a change
      of the stock universe (t2.features.eod.UNIVERSE) the live setup's numbers no longer compare, so the first
      full run on the new universe promotes its best setup outright (even the same one, with fresh numbers)
-The live setup is a small JSON file on the model repo (live/cash.json, history under live/history/). Promoting
-writes it; the neural-live workflow then trains the new neural part, and the daily signals read the weight.
-Without the file, DEFAULT (the blend promoted by hand on 2026-11-28) applies.
+The live setup is a small JSON file per book on the model repo (live/<book>.json, history under live/history/).
+Promoting writes it; the neural-live workflow then trains the new neural part, and the daily signals read the
+weight. Without the file, DEFAULTS applies (cash: the blend promoted by hand on 2026-11-28; futures: LightGBM).
 
-    python -m t2.models.promote check --summary reports/compare/summary.json [--publish]
+    python -m t2.models.promote check --book cash --summary reports/compare/cash/summary.json [--publish]
 """
 
 from __future__ import annotations
@@ -27,7 +27,6 @@ from datetime import date
 from pathlib import Path
 
 MARGIN = 0.002  # rank IC; reruns of the same setup differ by about 0.0005
-LIVE_PATH = "live/cash.json"
 NN_KEYS = ("d_model", "layers", "d_state", "expand", "heads", "lookback", "dropout", "steps", "news_dims",
            "batch_stocks", "days_per_step", "lr", "weight_decay", "warmup", "valid_days", "eval_every")  # fmt: skip
 
@@ -55,19 +54,31 @@ DEFAULT: dict = {
 }
 
 
+DEFAULTS: dict[str, dict] = {
+    "cash": DEFAULT,
+    "futures": {"name": "LightGBM alone", "weight": 0.0, "config": {}, "seeds": [], "ic": 0.0,
+                "max_drawdown": -1.0, "annual_return": 0.0, "years": DEFAULT["years"], "run": "-",
+                "promoted": "2026-11-28", "how": "by hand", "universe": "with-etfs"},
+}  # fmt: skip
+
+
+def live_path(book: str = "cash") -> str:
+    return f"live/{book}.json"
+
+
 def _repo() -> str:
     return os.environ.get("HF_MODEL_REPO", "harcorp/t2-models")
 
 
-def current() -> dict:
-    """The live setup: the model repo's live/cash.json, else DEFAULT."""
+def current(book: str = "cash") -> dict:
+    """The live setup of a book: the model repo's live/<book>.json, else its default."""
     from huggingface_hub import hf_hub_download
     from huggingface_hub.errors import EntryNotFoundError
 
     try:
-        p = hf_hub_download(_repo(), LIVE_PATH, token=os.environ.get("HF_TOKEN"))
+        p = hf_hub_download(_repo(), live_path(book), token=os.environ.get("HF_TOKEN"))
     except EntryNotFoundError:
-        return dict(DEFAULT)
+        return dict(DEFAULTS[book])
     return json.loads(Path(p).read_text())
 
 
@@ -133,24 +144,27 @@ def pick(res: dict, live: dict, margin: float = MARGIN) -> tuple[dict | None, li
     return best, [*why, f"promote {best['name']}: IC {best['ic']:.4f} vs live {live['ic']:.4f}"]
 
 
-def publish(entry: dict) -> None:
+def publish(entry: dict, book: str = "cash") -> None:
     from huggingface_hub import HfApi
 
     with tempfile.TemporaryDirectory() as tmp:
-        for sub in (LIVE_PATH, f"live/history/{entry['promoted']}-{entry['run']}.json"):
+        for sub in (live_path(book), f"live/history/{book}/{entry['promoted']}-{entry['run']}.json"):
             f = Path(tmp) / sub
             f.parent.mkdir(parents=True, exist_ok=True)
             f.write_text(json.dumps(entry, indent=2))
         HfApi(token=os.environ.get("HF_TOKEN")).upload_folder(
-            repo_id=_repo(), folder_path=tmp, commit_message=f"promote {entry['name']} (run {entry['run']})"
+            repo_id=_repo(), folder_path=tmp, commit_message=f"{book}: promote {entry['name']} (run {entry['run']})"
         )
 
 
 def cmd_check(a: argparse.Namespace) -> None:
     res = json.loads(Path(a.summary).read_text())
-    live = current()
+    live = current(a.book)
     best, why = pick(res, live)
-    lines = [f"### Promotion check (live: {live['name']}, IC {live['ic']:.4f}, since {live['promoted']})", ""]
+    lines = [
+        f"### Promotion check, {a.book} book (live: {live['name']}, IC {live['ic']:.4f}, since {live['promoted']})",
+        "",
+    ]
     lines += [f"- {w}" for w in why]
     md = "\n".join(lines) + "\n"
     print(md)
@@ -161,11 +175,11 @@ def cmd_check(a: argparse.Namespace) -> None:
         return
     entry = best | {"promoted": str(date.today()), "how": "automatic", "replaced": live["name"]}
     if a.publish:
-        publish(entry)
-        print(f"published {LIVE_PATH}")
+        publish(entry, a.book)
+        print(f"published {live_path(a.book)}")
     if out := os.environ.get("GITHUB_OUTPUT"):
         with open(out, "a") as fh:
-            fh.write(f"promoted=true\nneural={'true' if entry['weight'] else 'false'}\n")
+            fh.write(f"promoted=true\nneural_{a.book}={'true' if entry['weight'] else 'false'}\n")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -173,6 +187,7 @@ def main(argv: list[str] | None = None) -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
     c = sub.add_parser("check")
     c.add_argument("--summary", required=True)
+    c.add_argument("--book", choices=sorted(DEFAULTS), default="cash")
     c.add_argument("--publish", action="store_true")
     a = ap.parse_args(argv)
     cmd_check(a)

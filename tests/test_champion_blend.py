@@ -32,3 +32,10 @@ def test_blend_keeps_stocks_the_neural_model_missed():
 def test_zero_weight_keeps_lightgbm_order():
     nn = pl.DataFrame({"symbol": ["A", "B", "C", "D"], "score": [0.0, 1.0, 2.0, 3.0]})
     assert blend_signals(_sig(), nn, 0.0)["symbol"].to_list() == ["A", "B", "C", "D"]
+
+
+def test_neural_ranks_only_among_the_books_stocks():
+    # the neural model scored extra stocks (e.g. outside F&O): they must not shift the book's ranks
+    nn = pl.DataFrame({"symbol": ["A", "B", "C", "D", "X", "Y"], "score": [4.0, 3.0, 2.0, 1.0, 9.0, 8.0]})
+    out = blend_signals(_sig(), nn, 1.0)
+    assert out["symbol"].to_list() == ["A", "B", "C", "D"] and out["score"].to_list() == [1.0, 0.75, 0.5, 0.25]

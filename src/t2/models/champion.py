@@ -49,6 +49,7 @@ CHAMPIONS = {
         {"k": 10, "exit_k": 50, "notional_per_position": 500_000.0, "vehicle": "fut"},
         "champion",
         "signals",
+        blend=True,  # LightGBM alone until a comparison promotes a blend (live/futures.json)
     ),
     "cash": Champion(
         Config(target="y5", train_years=6, rounds=300, universe="all", train_universe="all", extras=("fno", "news")),
@@ -60,15 +61,20 @@ CHAMPIONS = {
 }
 
 
-def panel(data: Path, recipe: Config) -> pl.DataFrame:
-    """Feature panel with every feature group of the recipe; F&O stocks only (point-in-time) for the fno universe."""
+def panels(data: Path, recipe: Config) -> tuple[pl.DataFrame, pl.DataFrame]:
+    """(all liquid stocks, the recipe's universe): every feature group of the recipe; F&O stocks only
+    (point-in-time) for the fno universe. The neural model always scores all stocks (as it was tested)."""
     root = eod.fetch(data, fno=True)
     full = eod.build(eod.load(root))
     full = extra.add_fno(full, root)
     full = extra.add_news(full, extra.fetch_news(root))
     if recipe.universe == "fno":
-        full = full.join(eod.fno_members(root), on=["date", "symbol"])
-    return full
+        return full, full.join(eod.fno_members(root), on=["date", "symbol"])
+    return full, full
+
+
+def panel(data: Path, recipe: Config) -> pl.DataFrame:
+    return panels(data, recipe)[1]
 
 
 def git_sha() -> str:
@@ -139,6 +145,7 @@ def blend_signals(sig: pl.DataFrame, nn_scores: pl.DataFrame, w: float) -> pl.Da
     Stocks the neural model did not score keep only their LightGBM rank. The model scores are kept as
     lgb_score and nn_score."""
     pct = (pl.col("score").rank() / pl.col("score").count()).alias("r")
+    nn_scores = nn_scores.join(sig.select("symbol"), on="symbol")  # ranks among the book's stocks only
     j = (
         sig.drop("rank")
         .with_columns(pct)
@@ -164,23 +171,23 @@ def blend_signals(sig: pl.DataFrame, nn_scores: pl.DataFrame, w: float) -> pl.Da
     )
 
 
-def add_neural(sig: pl.DataFrame, p: pl.DataFrame) -> tuple[pl.DataFrame, str]:
+def add_neural(sig: pl.DataFrame, p: pl.DataFrame, book: str = "cash") -> tuple[pl.DataFrame, str]:
     """The promoted setup: LightGBM alone (weight 0), or the blend when the neural models load and score.
     Falls back to LightGBM alone, with a warning, when they do not."""
     from t2.models import promote
 
     try:
-        live = promote.current()
+        live = promote.current(book)
     except Exception as exc:
         print(f"::warning::promotion file unreadable ({type(exc).__name__}); using the default setup", flush=True)
-        live = dict(promote.DEFAULT)
+        live = dict(promote.DEFAULTS[book])
     if not live["weight"]:
         print(f"promoted setup: {live['name']} (since {live['promoted']})", flush=True)
         return sig, "lightgbm"
     try:
         from t2.models import neural
 
-        models = neural.load_live()
+        models = neural.load_live(book=book)
         w = float(models[0][1].get("weight", live["weight"]))  # the weight the trained models were made for
         if w != live["weight"]:
             print(f"newly promoted {live['name']} is still training; blending at {w:g} meanwhile", flush=True)
@@ -213,7 +220,7 @@ def lots(root: Path, session: date) -> pl.DataFrame:
 def cmd_signals(data: Path, name: str, max_age_days: int) -> None:
     ch = CHAMPIONS[name]
     model, meta = load_champion(name)
-    p = panel(data, ch.recipe)
+    full, p = panels(data, ch.recipe)
     sig = score_latest(p, model, meta["features"])
     session = sig["date"][0]
     age = (date.today() - session).days
@@ -221,7 +228,7 @@ def cmd_signals(data: Path, name: str, max_age_days: int) -> None:
         raise SystemExit(f"stale data: latest session {session} is {age} days old (max {max_age_days})")
     used = "lightgbm"
     if ch.blend:
-        sig, used = add_neural(sig, p)
+        sig, used = add_neural(sig, full, name)
     sig = sig.join(lots(data, session), on="symbol", how="left").with_columns(
         pl.lit(used).alias("model"),
         pl.lit(meta["data_last_date"]).alias("model_data_last_date"),

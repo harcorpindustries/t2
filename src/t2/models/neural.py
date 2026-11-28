@@ -378,6 +378,10 @@ LIVE = NNConfig(d_model=64, lookback=60, news_dims=0, dropout=0.3, weight_decay=
 LIVE_PREFIX = "neural-cash"  # model repo folder: <prefix>/seed=<n>/{model.pt, live.json}
 
 
+def live_prefix(book: str = "cash") -> str:
+    return f"neural-{book}"
+
+
 def live_cube(panel: pl.DataFrame, feats: list[str], start: date, end: date) -> seqdata.Cube:
     return seqdata.build(panel, feats, RECIPE.target, start, end)
 
@@ -387,7 +391,8 @@ def cmd_live(a: argparse.Namespace) -> None:
     from t2.models import promote
     from t2.models.champion import MODEL_REPO, git_sha
 
-    live = promote.current()
+    live = promote.current(a.book)
+    prefix = live_prefix(a.book)
     if not live["weight"]:
         print(f"promoted setup is {live['name']}: no neural model to train", flush=True)
         return
@@ -410,7 +415,7 @@ def cmd_live(a: argparse.Namespace) -> None:
     budget = a.budget_min * 60 - (time.time() - t0) if a.budget_min else None
     model, info, _ = train_fold(cube, days, c, None, budget)
     meta = {
-        "name": LIVE_PREFIX,
+        "name": prefix,
         "seed": a.seed,
         "weight": live["weight"],
         "setup": f"{live['name']} (promoted {live['promoted']}, run {live['run']})",
@@ -427,7 +432,7 @@ def cmd_live(a: argparse.Namespace) -> None:
         "code_commit": git_sha(),
     }
     out = Path(a.out)
-    for sub in (f"{LIVE_PREFIX}/seed={a.seed}", f"history/{LIVE_PREFIX}/{last}/seed={a.seed}"):
+    for sub in (f"{prefix}/seed={a.seed}", f"history/{prefix}/{last}/seed={a.seed}"):
         d = out / sub
         d.mkdir(parents=True, exist_ok=True)
         torch.save(model.state_dict(), d / "model.pt")
@@ -437,22 +442,23 @@ def cmd_live(a: argparse.Namespace) -> None:
         from huggingface_hub import HfApi
 
         HfApi(token=os.environ.get("HF_TOKEN")).upload_folder(
-            repo_id=MODEL_REPO, folder_path=str(out), commit_message=f"{LIVE_PREFIX} seed {a.seed}: trained to {last}"
+            repo_id=MODEL_REPO, folder_path=str(out), commit_message=f"{prefix} seed {a.seed}: trained to {last}"
         )
 
 
-def load_live(folder: Path | None = None) -> list[tuple[T2Net, dict]]:
+def load_live(folder: Path | None = None, book: str = "cash") -> list[tuple[T2Net, dict]]:
     """The published live models (one per seed), from the model repo or a local folder laid out like it."""
+    prefix = live_prefix(book)
     if folder is None:
         from huggingface_hub import snapshot_download
 
         from t2.models.champion import MODEL_REPO
 
-        folder = Path(snapshot_download(MODEL_REPO, allow_patterns=[f"{LIVE_PREFIX}/*/*"],
+        folder = Path(snapshot_download(MODEL_REPO, allow_patterns=[f"{prefix}/*/*"],
                                         token=os.environ.get("HF_TOKEN")))  # fmt: skip
-    metas = [(f, json.loads(f.read_text())) for f in sorted((folder / LIVE_PREFIX).glob("seed=*/live.json"))]
+    metas = [(f, json.loads(f.read_text())) for f in sorted((folder / prefix).glob("seed=*/live.json"))]
     if not metas:
-        raise FileNotFoundError(f"no {LIVE_PREFIX} models found")
+        raise FileNotFoundError(f"no {prefix} models found")
 
     def setup(m: dict) -> str:  # seeds of one setup share everything but the seed
         return json.dumps({k: v for k, v in m["config"].items() if k != "seed"} | {"w": m.get("weight")},
@@ -489,14 +495,30 @@ def score_live(panel: pl.DataFrame, models: list[tuple[T2Net, dict]]) -> pl.Data
 CASH_BOOK = {"k": 3, "exit_k": 200, "notional": 16_000.0, "long_only": True, "vehicle": "delivery"}
 
 
-def book_stats(preds: pl.DataFrame, panel: pl.DataFrame) -> dict:
+def book_setup(book: str) -> tuple[Config, dict]:
+    """(LightGBM recipe, book rules) a comparison uses. The neural model is the same for both books (trained on
+    all liquid stocks); the futures book scores it on F&O stocks only, against the futures champion's recipe."""
+    if book == "cash":
+        return RECIPE, CASH_BOOK
+    from dataclasses import replace
+
+    from t2.models.champion import CHAMPIONS
+
+    ch = CHAMPIONS[book]
+    b = ch.book
+    hold = {"k": b["k"], "exit_k": b["exit_k"], "notional": b["notional_per_position"], "vehicle": b["vehicle"],
+            "long_only": b.get("long_only", False)}  # fmt: skip
+    return replace(ch.recipe, top_k=10), hold
+
+
+def book_stats(preds: pl.DataFrame, panel: pl.DataFrame, hold: dict | None = None) -> dict:
     from t2.backtest.holding import HoldConfig, run_book, stats, yearly
     from t2.features import eod
 
     df = preds.select("date", "symbol", "score").join(
         panel.select("date", "symbol", "close", "y1", *eod.NEXT), on=["date", "symbol"]
     )
-    daily = run_book(df, HoldConfig(**CASH_BOOK))
+    daily = run_book(df, HoldConfig(**(hold or CASH_BOOK)))
     return {"overall": stats(daily), "yearly": yearly(daily)}
 
 
@@ -552,19 +574,21 @@ def cmd_compare(a: argparse.Namespace) -> None:
     )
     years = sorted({f["metrics"]["year"] for f in nn_folds})
     seeds = sorted({f["config"].get("seed", 0) for f in nn_folds})
-    panel, train_panel = load_panels(RECIPE, Path(a.data), a.offline)
-    lgb_folds, lgb_preds = walk_forward(panel, years, RECIPE, train_panel)
+    recipe, hold = book_setup(a.book)
+    panel, train_panel = load_panels(recipe, Path(a.data), a.offline)
+    nn_preds = nn_preds.join(panel.select("date", "symbol"), on=["date", "symbol"])  # the book's stocks only
+    lgb_folds, lgb_preds = walk_forward(panel, years, recipe, train_panel)
     lgb_preds = lgb_preds.select("date", "symbol", "score")
 
     def overall(p: pl.DataFrame) -> dict:
-        s = p.join(panel.select("date", "symbol", "close", RECIPE.target), on=["date", "symbol"], how="inner")
-        return evaluate(s.filter(pl.col(RECIPE.target).is_not_null()), RECIPE)
+        s = p.join(panel.select("date", "symbol", "close", recipe.target), on=["date", "symbol"], how="inner")
+        return evaluate(s.filter(pl.col(recipe.target).is_not_null()), recipe)
 
     def yearly_ic(p: pl.DataFrame) -> dict[int, float]:
-        s = p.join(panel.select("date", "symbol", RECIPE.target), on=["date", "symbol"]).filter(
-            pl.col(RECIPE.target).is_not_null()
+        s = p.join(panel.select("date", "symbol", recipe.target), on=["date", "symbol"]).filter(
+            pl.col(recipe.target).is_not_null()
         )
-        daily = s.group_by("date").agg(pl.corr("score", RECIPE.target, method="spearman").alias("ic"))
+        daily = s.group_by("date").agg(pl.corr("score", recipe.target, method="spearman").alias("ic"))
         by = daily.group_by(pl.col("date").dt.year().alias("y")).agg(pl.col("ic").mean()).sort("y")
         return dict(zip(by["y"].to_list(), by["ic"].to_list(), strict=True))
 
@@ -574,24 +598,25 @@ def cmd_compare(a: argparse.Namespace) -> None:
     res: dict = {
         "years": years,
         "universe": eod.UNIVERSE,
-        "name": model_name(cfg, len(seeds)),
+        "book": a.book,
+        "name": model_name(cfg, len(seeds)) + ("" if a.book == "cash" else f" [{a.book} book]"),
         "seeds": seeds,
         "neural": {
             "overall": overall(nn_preds),
-            "book": book_stats(nn_preds, panel),
+            "book": book_stats(nn_preds, panel, hold),
             "folds": [f["metrics"] for f in nn_folds],
             "params": nn_folds[0]["train"]["params"],
             "steps_done": [f["train"].get("steps_done") for f in nn_folds],
             "config": cfg,
         },
-        "lightgbm": {"overall": overall(lgb_preds), "book": book_stats(lgb_preds, panel), "folds": lgb_folds},
+        "lightgbm": {"overall": overall(lgb_preds), "book": book_stats(lgb_preds, panel, hold), "folds": lgb_folds},
         "agreement": score_agreement(nn_preds, lgb_preds),
         "blends": {},
     }
     ic_years = {"neural": yearly_ic(nn_preds), "lightgbm": yearly_ic(lgb_preds)}
     for w in BLENDS:
         b = blend(nn_preds, lgb_preds, w)
-        res["blends"][f"{w:g}"] = {"weight": w, "overall": overall(b), "book": book_stats(b, panel)}
+        res["blends"][f"{w:g}"] = {"weight": w, "overall": overall(b), "book": book_stats(b, panel, hold)}
         ic_years[f"blend {w:g}"] = yearly_ic(b)
 
     def beats(r: dict) -> bool:
@@ -613,12 +638,12 @@ def cmd_compare(a: argparse.Namespace) -> None:
     lines = [
         f"## {res['name']} vs LightGBM champion ({years[0]}-{years[-1]}, {n['params']:,} parameters)",
         "",
-        f"**Verdict: {res['verdict']}** (needs higher rank IC and higher cash-book return; the 50/50 blend is the "
+        f"**Verdict: {res['verdict']}** (needs higher rank IC and higher {a.book}-book return; the 50/50 blend is the "
         "pre-declared blend candidate)",
         "",
         f"Daily rank agreement between the two models: {res['agreement']:.2f} (1 = identical picks)",
         "",
-        "| | rank IC | IC > 0 days | top-10 up days | cash book annual | Sharpe | max drawdown |",
+        f"| | rank IC | IC > 0 days | top-10 up days | {a.book} book annual | Sharpe | max drawdown |",
         "|---|---|---|---|---|---|---|",
     ]
     rows = [("Neural", n), ("LightGBM champion", res["lightgbm"])] + [
@@ -647,9 +672,10 @@ def cmd_compare(a: argparse.Namespace) -> None:
         from huggingface_hub import HfApi
 
         repo = os.environ.get("HF_MODEL_REPO", "harcorp/t2-models")
+        suffix = "" if a.book == "cash" else f"-{a.book}"
         HfApi(token=os.environ.get("HF_TOKEN")).upload_file(
             path_or_fileobj=str(out / "summary.json"),
-            path_in_repo=f"experiments/neural/{res['finished']}-{res['run']}.json",
+            path_in_repo=f"experiments/neural/{res['finished']}-{res['run']}{suffix}.json",
             repo_id=repo,
             commit_message=f"neural challenger: {res['verdict']}",
         )
@@ -680,6 +706,8 @@ def main(argv: list[str] | None = None) -> int:
     c = sub.add_parser("compare")
     c.add_argument("--folds", required=True)
     c.add_argument("--publish", action="store_true")
+    c.add_argument("--book", choices=("cash", "futures"), default="cash")
+    lv.add_argument("--book", choices=("cash", "futures"), default="cash")
     for p in (f, c, lv):
         p.add_argument("--data", default="data/hf")
         p.add_argument("--offline", action="store_true")

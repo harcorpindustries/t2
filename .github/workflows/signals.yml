@@ -30,7 +30,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
       - run: uv sync --frozen
-      - if: matrix.book == 'cash'  # the cash book blends in the neural model (CPU torch, scoring only)
+      - name: CPU torch, to blend in the neural model when its book's promoted setup uses it
         run: uv pip install torch --index-url https://download.pytorch.org/whl/cpu
       - name: Score the champion's universe
         env:
