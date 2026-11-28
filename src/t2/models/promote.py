@@ -7,7 +7,9 @@ Rule (the top-3 cash-book return is too noisy to rank models, so it is not used)
      yet, so a live model could not see them), and its worst cash-book drop is no deeper than LightGBM's in the
      same run
   2. best: the eligible candidate with the highest walk-forward rank IC
-  3. promoted when its IC beats the live setup's by more than MARGIN and it is a different setup
+  3. promoted when its IC beats the live setup's by more than MARGIN and it is a different setup; after a change
+     of the stock universe (t2.features.eod.UNIVERSE) the live setup's numbers no longer compare, so the first
+     full run on the new universe promotes its best setup outright (even the same one, with fresh numbers)
 The live setup is a small JSON file on the model repo (live/cash.json, history under live/history/). Promoting
 writes it; the neural-live workflow then trains the new neural part, and the daily signals read the weight.
 Without the file, DEFAULT (the blend promoted by hand on 2026-11-28) applies.
@@ -47,6 +49,7 @@ DEFAULT: dict = {
     "annual_return": 0.412,
     "years": [2019, 2020, 2021, 2022, 2023, 2024, 2025, 2026],
     "run": "46126115869",
+    "universe": "with-etfs",
     "promoted": "2026-11-28",
     "how": "by hand",
 }
@@ -83,6 +86,7 @@ def candidates(res: dict) -> list[dict]:
             "annual_return": r["book"]["overall"]["annual_return"],
             "years": res["years"],
             "run": str(res.get("run", "local")),
+            "universe": res.get("universe", "with-etfs"),
         }
 
     out = [row("LightGBM alone", 0.0, res["lightgbm"]), row("Neural alone", 1.0, res["neural"])]
@@ -103,6 +107,7 @@ def pick(res: dict, live: dict, margin: float = MARGIN) -> tuple[dict | None, li
     """(the setup to promote or None, the reasoning line by line)."""
     cands = candidates(res)
     lgb_dd = cands[0]["max_drawdown"]
+    new_universe = res.get("universe", "with-etfs") != live.get("universe", "with-etfs")
     why, ok = [], []
     for c in cands:
         if not set(live["years"]) <= set(c["years"]):
@@ -117,6 +122,9 @@ def pick(res: dict, live: dict, margin: float = MARGIN) -> tuple[dict | None, li
     if not ok:
         return None, [*why, "no eligible setup: the live setup stays"]
     best = max(ok, key=lambda c: c["ic"])
+    if new_universe:
+        return best, [*why, f"new stock universe ({best['universe']}): promote {best['name']} (IC {best['ic']:.4f}) "
+                            "as the new baseline"]  # fmt: skip
     if same_setup(best, live):
         return None, [*why, f"best is {best['name']}, the setup already live"]
     if best["ic"] <= live["ic"] + margin:
