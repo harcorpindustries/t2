@@ -1,0 +1,54 @@
+from t2.models import promote
+
+YEARS = list(range(2019, 2027))
+
+
+def _r(ic: float, dd: float, ret: float = 0.4) -> dict:
+    return {"overall": {"ic_mean": ic}, "book": {"overall": {"max_drawdown": dd, "annual_return": ret}}}
+
+
+def _res(nn=(0.093, -0.55), b5=(0.098, -0.50), b25=(0.096, -0.38), lgb=(0.0907, -0.60), news=0, years=YEARS):
+    return {
+        "years": years,
+        "seeds": [0, 1, 2],
+        "run": "123",
+        "neural": _r(*nn) | {"config": {"d_model": 64, "dropout": 0.3, "news_dims": news, "seed": 0, "steps": 3000}},
+        "lightgbm": _r(*lgb),
+        "blends": {"0.5": {"weight": 0.5} | _r(*b5), "0.25": {"weight": 0.25} | _r(*b25)},
+    }
+
+
+LGB_LIVE = {"name": "LightGBM alone", "weight": 0.0, "config": {}, "seeds": [], "ic": 0.0907, "years": YEARS,
+            "promoted": "x", "run": "0"}  # fmt: skip
+
+
+def test_best_eligible_ic_is_promoted():
+    best, why = promote.pick(_res(), LGB_LIVE)
+    assert best is not None and best["weight"] == 0.5 and best["ic"] == 0.098
+    assert best["config"] == {"d_model": 64, "dropout": 0.3, "news_dims": 0, "steps": 3000}  # no seed
+    assert why[-1].startswith("promote")
+
+
+def test_deeper_drawdown_than_lightgbm_is_not_eligible():
+    best, _ = promote.pick(_res(b5=(0.099, -0.70), nn=(0.098, -0.65)), LGB_LIVE)
+    assert best is not None and best["weight"] == 0.25
+
+
+def test_small_gain_or_same_setup_keeps_the_live_one():
+    live = dict(LGB_LIVE, ic=0.097)
+    assert promote.pick(_res(), live)[0] is None  # 0.098 is not 0.002 above 0.097
+    first, _ = promote.pick(_res(), LGB_LIVE)
+    assert first is not None
+    assert promote.pick(_res(b5=(0.12, -0.5)), first)[0] is None  # same setup again: nothing to do
+
+
+def test_short_runs_and_headline_models_are_not_eligible():
+    assert promote.pick(_res(years=[2026]), LGB_LIVE)[0] is None
+    best, _ = promote.pick(_res(news=32), LGB_LIVE)
+    assert best is None  # every neural candidate needs headline vectors; LightGBM is already live
+
+
+def test_lightgbm_can_win_back():
+    live = promote.DEFAULT | {"ic": 0.08}
+    best, _ = promote.pick(_res(nn=(0.05, -0.5), b5=(0.07, -0.5), b25=(0.08, -0.5), lgb=(0.0907, -0.4)), live)
+    assert best is not None and best["weight"] == 0.0 and best["config"] == {}
