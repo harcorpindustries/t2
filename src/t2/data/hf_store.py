@@ -32,7 +32,7 @@ def download(path_in_repo: str, dest_dir: Path) -> Path | None:
         return None
 
 
-def upload_folder(folder: Path, message: str, retries: int = 5) -> None:
+def upload_folder(folder: Path, message: str, retries: int = 6) -> None:
     """Commit everything under `folder` (laid out like the repo) in one commit, with retries."""
     for i in range(retries):
         try:
@@ -41,7 +41,24 @@ def upload_folder(folder: Path, message: str, retries: int = 5) -> None:
         except Exception:
             if i == retries - 1:
                 raise
-            time.sleep(10 * (i + 1))
+            time.sleep(30 * (i + 1))
+
+
+def retry(fn, *args, tries: int = 6, wait: float = 30.0, **kwargs):
+    """Call fn, retrying with growing waits: the Hub answers 429 Too Many Requests when many jobs run at once.
+    A missing file is an answer, not a failure, so it is raised at once."""
+    tries, wait = 6, 30.0
+    for i in range(tries):
+        try:
+            return fn(*args, **kwargs)
+        except EntryNotFoundError:
+            raise
+        except Exception as exc:
+            if i == tries - 1:
+                raise
+            print(f"hub call failed ({type(exc).__name__}), retry {i + 1} in {wait * (i + 1):.0f}s", flush=True)
+            time.sleep(wait * (i + 1))
+    raise AssertionError("unreachable")
 
 
 def snapshot(dest: Path, patterns: list[str], retries: int = 6, wait: float = 30.0) -> Path:
