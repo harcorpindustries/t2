@@ -11,6 +11,7 @@ Output: news_emb/year=YYYY.parquet on the dataset repo, one row per article:
   gkg_id, published_at, tickers, emb (384 float16 values as bytes)
 
     python -m t2.news.embed --year 2024 --data data/hf --out reports/news_emb --publish
+    python -m t2.news.embed --year 2026 --incremental --out reports/news_emb --publish   # daily: new headlines only
 """
 
 from __future__ import annotations
@@ -79,22 +80,40 @@ def fetch(dest: Path, year: int | None = None, table: str = "news_gdelt") -> Pat
     return hf_store.snapshot(dest, [pattern])
 
 
+def new_only(arts: pl.DataFrame, done: pl.DataFrame) -> pl.DataFrame:
+    """Articles not embedded yet (by GDELT record id)."""
+    if not done.height:
+        return arts
+    return arts.join(done.select(pl.col("gkg_id").cast(pl.Utf8)), on="gkg_id", how="anti")
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--year", type=int, required=True)
     ap.add_argument("--data", default="data/hf")
     ap.add_argument("--out", required=True)
     ap.add_argument("--publish", action="store_true")
+    ap.add_argument("--incremental", action="store_true", help="embed only headlines not in the published year file")
     a = ap.parse_args(argv)
     root = fetch(Path(a.data), a.year)
     arts = articles(root, a.year)
+    done = pl.DataFrame()
+    if a.incremental:
+        prev = hf_store.download(f"news_emb/year={a.year}.parquet", Path(a.data) / "_emb_prev")
+        done = pl.read_parquet(prev) if prev else done
+        arts = new_only(arts, done)
     t0 = time.time()
     emb = encode(arts["title"].to_list()) if arts.height else np.zeros((0, DIM), dtype=np.float32)
-    print(f"{a.year}: {arts.height:,} headlines embedded in {time.time() - t0:.0f}s", flush=True)
+    print(f"{a.year}: {arts.height:,} new headlines embedded in {time.time() - t0:.0f}s", flush=True)
+    if a.incremental and not arts.height:
+        return 0
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     path = out / f"year={a.year}.parquet"
-    to_frame(arts, emb).write_parquet(path, compression="zstd")
+    frame = to_frame(arts, emb)
+    if done.height:
+        frame = pl.concat([done.select(frame.columns).cast(frame.schema), frame]).sort("published_at")
+    frame.write_parquet(path, compression="zstd")
     print(f"{path}: {path.stat().st_size / 1e6:.1f} MB", flush=True)
     if a.publish:
         from huggingface_hub import HfApi
@@ -106,7 +125,7 @@ def main(argv: list[str] | None = None) -> int:
                     path_in_repo=f"news_emb/year={a.year}.parquet",
                     repo_id=DATASET_REPO,
                     repo_type="dataset",
-                    commit_message=f"news_emb: {a.year} ({arts.height} headlines)",
+                    commit_message=f"news_emb: {a.year} ({frame.height} headlines, {arts.height} new)",
                 )
                 break
             except Exception as exc:

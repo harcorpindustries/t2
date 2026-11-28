@@ -131,3 +131,33 @@ def test_load_live_skips_seeds_of_an_earlier_setup(tmp_path):
                 "trained_on": when, "weight": 0.5}  # fmt: skip
         (d / "live.json").write_text(json.dumps(meta))
     assert sorted(m["seed"] for _, m in neural.load_live(tmp_path)) == [0, 1]
+
+
+def test_live_scoring_with_headline_inputs(tmp_path, monkeypatch):
+    import json
+    from dataclasses import asdict
+
+    p = synthetic(n_sym=60, n_days=300)
+    dates = sorted(p["date"].unique().to_list())
+    rng = np.random.default_rng(0)
+    keys = p.select("date", "symbol").sample(2000, seed=0).unique().sort("date", "symbol")
+    vecs = rng.normal(size=(keys.height, 16)).astype(np.float32)
+    mean, comp = seqdata.news_fit(keys, vecs, dates[-1], 3)
+    cols, names = seqdata.news_project(keys, vecs, mean, comp)
+    feats = ["f0", "f1", *names]
+    pn = p.join(cols, on=["date", "symbol"], how="left")
+    cube = seqdata.build(pn, feats, "y5", dates[0], dates[-1])
+    days = seqdata.split_live(cube, dates[0], embargo=10, valid_days=20)
+    med, sc = seqdata.scale(cube, days["train"])
+    c = neural.NNConfig(d_model=16, layers=1, lookback=8, steps=4, eval_every=2, warmup=2, batch_stocks=60, news_dims=3)
+    model, _, _ = neural.train_fold(cube, days, c)
+    d = tmp_path / neural.LIVE_PREFIX / "seed=0"
+    d.mkdir(parents=True)
+    torch.save(model.state_dict(), d / "model.pt")
+    meta = {"seed": 0, "config": asdict(c), "features": feats, "median": med.tolist(), "scale": sc.tolist(),
+            "data_last_date": str(dates[-1]), "trained_on": "2026-11-29", "weight": 0.5,
+            "news_mean": mean.tolist(), "news_comp": comp.tolist()}  # fmt: skip
+    (d / "live.json").write_text(json.dumps(meta))
+    monkeypatch.setattr(neural, "load_news_vectors", lambda *a, **k: (keys, vecs))
+    out = neural.score_live(p, neural.load_live(tmp_path), tmp_path)
+    assert out.height == p.filter(pl.col("date") == dates[-1]).height and out["score"].is_finite().all()
