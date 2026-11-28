@@ -372,6 +372,101 @@ def cmd_fold(a: argparse.Namespace) -> None:
     print(json.dumps({k: round(v, 4) if isinstance(v, float) else v for k, v in m.items()}), flush=True)
 
 
+# ----- the model that trades: trained on everything so far, scored daily -----
+# The setup promoted on 2026-11-28 (3-seed average, 50/50 rank blend with the LightGBM cash champion):
+LIVE = NNConfig(d_model=64, lookback=60, news_dims=0, dropout=0.3, weight_decay=0.1, eval_every=100, steps=3000)
+LIVE_SEEDS = (0, 1, 2)
+LIVE_PREFIX = "neural-cash"  # model repo folder: <prefix>/seed=<n>/{model.pt, live.json}
+
+
+def live_cube(panel: pl.DataFrame, feats: list[str], start: date, end: date) -> seqdata.Cube:
+    return seqdata.build(panel, feats, RECIPE.target, start, end)
+
+
+def cmd_live(a: argparse.Namespace) -> None:
+    """Train one seed of the live model on all labelled data (the champion's 6-year window) and publish it."""
+    from t2.models.champion import MODEL_REPO, git_sha
+
+    torch.set_num_threads(os.cpu_count() or 4)
+    c = NNConfig(**(asdict(LIVE) | {"seed": a.seed, "steps": a.steps}))
+    t0 = time.time()
+    panel, _ = load_panels(RECIPE, Path(a.data), a.offline)
+    feats = features(RECIPE)
+    last = panel["date"].max()
+    assert isinstance(last, date)
+    train_start = date(last.year - RECIPE.train_years, 1, 1)
+    cube = live_cube(panel, feats, train_start - timedelta(days=c.lookback * 2), last)
+    days = seqdata.split_live(cube, train_start, RECIPE.embargo_days, c.valid_days)
+    med, sc = seqdata.scale(cube, days["train"])
+    print(f"cube {cube.x.shape}; train {len(days['train'])} days to {cube.dates[days['train'][-1]]}, "
+          f"valid {len(days['valid'])} days to {cube.dates[days['valid'][-1]]}", flush=True)  # fmt: skip
+    budget = a.budget_min * 60 - (time.time() - t0) if a.budget_min else None
+    model, info, _ = train_fold(cube, days, c, None, budget)
+    meta = {
+        "name": LIVE_PREFIX,
+        "seed": a.seed,
+        "trained_on": str(date.today()),
+        "data_last_date": str(last),
+        "valid_last_date": str(cube.dates[days["valid"][-1]]),
+        "config": asdict(c),
+        "features": feats,
+        "median": med.tolist(),
+        "scale": sc.tolist(),
+        "best_valid_ic": info["best_valid_ic"],
+        "steps_done": info["steps_done"],
+        "params": info["params"],
+        "code_commit": git_sha(),
+    }
+    out = Path(a.out)
+    for sub in (f"{LIVE_PREFIX}/seed={a.seed}", f"history/{LIVE_PREFIX}/{last}/seed={a.seed}"):
+        d = out / sub
+        d.mkdir(parents=True, exist_ok=True)
+        torch.save(model.state_dict(), d / "model.pt")
+        (d / "live.json").write_text(json.dumps(meta, indent=2))
+    print(json.dumps({k: v for k, v in meta.items() if k not in ("median", "scale", "features")}), flush=True)
+    if a.publish:
+        from huggingface_hub import HfApi
+
+        HfApi(token=os.environ.get("HF_TOKEN")).upload_folder(
+            repo_id=MODEL_REPO, folder_path=str(out), commit_message=f"{LIVE_PREFIX} seed {a.seed}: trained to {last}"
+        )
+
+
+def load_live(folder: Path | None = None) -> list[tuple[T2Net, dict]]:
+    """The published live models (one per seed), from the model repo or a local folder laid out like it."""
+    if folder is None:
+        from huggingface_hub import snapshot_download
+
+        from t2.models.champion import MODEL_REPO
+
+        folder = Path(snapshot_download(MODEL_REPO, allow_patterns=[f"{LIVE_PREFIX}/*/*"],
+                                        token=os.environ.get("HF_TOKEN")))  # fmt: skip
+    out = []
+    for f in sorted((folder / LIVE_PREFIX).glob("seed=*/live.json")):
+        meta = json.loads(f.read_text())
+        m = T2Net(len(meta["features"]) + 1, NNConfig(**meta["config"]))
+        m.load_state_dict(torch.load(f.parent / "model.pt", weights_only=True))
+        out.append((m, meta))
+    if not out:
+        raise FileNotFoundError(f"no {LIVE_PREFIX} models found")
+    return out
+
+
+def score_live(panel: pl.DataFrame, models: list[tuple[T2Net, dict]]) -> pl.DataFrame:
+    """(symbol, score) for the panel's latest session: each seed's daily percentile rank, averaged."""
+    last = panel["date"].max()
+    assert isinstance(last, date)
+    runs = []
+    for model, meta in models:
+        c = NNConfig(**meta["config"])
+        cube = live_cube(panel, meta["features"], last - timedelta(days=c.lookback * 2), last)
+        seqdata.apply_scale(cube, np.asarray(meta["median"], np.float32), np.asarray(meta["scale"], np.float32))
+        idx, s = predict_day(model, cube, len(cube.dates) - 1, c.lookback)
+        runs.append((meta["seed"], pl.DataFrame({"date": [last] * len(idx), "symbol": [cube.symbols[i] for i in idx],
+                                                 "score": s.astype(np.float64)})))  # fmt: skip
+    return seed_average(runs).select("symbol", "score")
+
+
 # ----- CLI: compare against the LightGBM champion -----
 CASH_BOOK = {"k": 3, "exit_k": 200, "notional": 16_000.0, "long_only": True, "vehicle": "delivery"}
 
@@ -556,15 +651,20 @@ def main(argv: list[str] | None = None) -> int:
     f.add_argument("--resume", help="folder with an earlier job's checkpoint (or finished fold) for this year")
     f.add_argument("--budget-min", type=float, help="stop training after this many minutes of the job")
     f.add_argument("--final", action="store_true", help="last job: finish with the best weights even if cut short")
+    lv = sub.add_parser("live", help="train one seed of the live model on all data so far")
+    lv.add_argument("--seed", type=int, default=0)
+    lv.add_argument("--steps", type=int, default=LIVE.steps)
+    lv.add_argument("--budget-min", type=float, help="stop training after this many minutes of the job")
+    lv.add_argument("--publish", action="store_true")
     c = sub.add_parser("compare")
     c.add_argument("--folds", required=True)
     c.add_argument("--publish", action="store_true")
-    for p in (f, c):
+    for p in (f, c, lv):
         p.add_argument("--data", default="data/hf")
         p.add_argument("--offline", action="store_true")
         p.add_argument("--out", required=True)
     a = ap.parse_args(argv)
-    (cmd_fold if a.cmd == "fold" else cmd_compare)(a)
+    {"fold": cmd_fold, "compare": cmd_compare, "live": cmd_live}[a.cmd](a)
     return 0
 
 

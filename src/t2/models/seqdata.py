@@ -56,10 +56,10 @@ def build(panel: pl.DataFrame, features: list[str], target: str, start: date, en
     return Cube(dates, symbols, x, lab, present, list(features))
 
 
-def scale(cube: Cube, fit_days: np.ndarray, max_rows: int = 300_000, seed: int = 0) -> tuple[np.ndarray, np.ndarray]:
-    """Robust-scale the features in place with statistics from `fit_days` only (no peeking at test data).
-
-    Missing values become 0 (the median) after scaling. Returns (median, scale) per feature."""
+def fit_scale(
+    cube: Cube, fit_days: np.ndarray, max_rows: int = 300_000, seed: int = 0
+) -> tuple[np.ndarray, np.ndarray]:
+    """(median, scale) per feature from `fit_days` only (no peeking at test data)."""
     f = cube.x.shape[2] - 1
     mask = cube.present[fit_days]  # (Dfit, S)
     d_idx, s_idx = np.nonzero(mask)
@@ -73,12 +73,26 @@ def scale(cube: Cube, fit_days: np.ndarray, max_rows: int = 300_000, seed: int =
     sc = np.where(np.isfinite(sc) & (sc > 1e-8), sc, np.nanstd(sample, axis=0))
     sc = np.where(np.isfinite(sc) & (sc > 1e-8), sc, 1.0)
     med = np.where(np.isfinite(med), med, 0.0)
-    real = cube.x[:, :, -1:] > 0
-    z = (cube.x[:, :, :f] - med) / sc
-    z = np.clip(np.nan_to_num(z, nan=0.0, posinf=CLIP, neginf=-CLIP), -CLIP, CLIP)
-    cube.x[:, :, :f] = np.where(real, z, 0.0)
-    cube.x = cube.x.astype(np.float16)
     return med.astype(np.float32), sc.astype(np.float32)
+
+
+def apply_scale(cube: Cube, med: np.ndarray, sc: np.ndarray) -> None:
+    """Scale the features in place with given statistics (e.g. saved with a trained model), then clip.
+    Missing values become 0 (the median)."""
+    f = cube.x.shape[2] - 1
+    real = cube.x[:, :, -1:] > 0
+    z = (cube.x[:, :, :f].astype(np.float32) - med) / sc
+    z = np.clip(np.nan_to_num(z, nan=0.0, posinf=CLIP, neginf=-CLIP), -CLIP, CLIP)
+    x = cube.x.astype(np.float32)
+    x[:, :, :f] = np.where(real, z, 0.0)
+    cube.x = x.astype(np.float16)
+
+
+def scale(cube: Cube, fit_days: np.ndarray, max_rows: int = 300_000, seed: int = 0) -> tuple[np.ndarray, np.ndarray]:
+    """Robust-scale the features in place with statistics from `fit_days` only. Returns (median, scale)."""
+    med, sc = fit_scale(cube, fit_days, max_rows, seed)
+    apply_scale(cube, med, sc)
+    return med, sc
 
 
 def windows(cube: Cube, day: int, lookback: int, symbols: np.ndarray) -> np.ndarray:
@@ -103,6 +117,18 @@ def split_days(cube: Cube, test_year: int, train_start: date, embargo: int, vali
     valid = before[-valid_days:] if len(before) > valid_days * 3 else before[:0]
     train = before[: -(valid_days + embargo)] if len(valid) else before
     return {"train": train, "valid": valid, "test": test}
+
+
+def split_live(cube: Cube, train_start: date, embargo: int, valid_days: int) -> dict[str, np.ndarray]:
+    """Day indices for the model that trades: everything labelled so far. train | embargo | validation (the most
+    recent labelled days pick the best checkpoint); no test days."""
+    idx = np.arange(len(cube.dates))
+    labelled = (np.isfinite(cube.label) & cube.present).any(axis=1)
+    after_start = np.array([d >= train_start for d in cube.dates])
+    usable = idx[labelled & after_start]
+    valid = usable[-valid_days:]
+    train = usable[usable < valid[0] - embargo] if len(valid) else usable
+    return {"train": train, "valid": valid, "test": idx[:0]}
 
 
 def rank_ic(score: np.ndarray, label: np.ndarray) -> float:

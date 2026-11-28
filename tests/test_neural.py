@@ -3,6 +3,7 @@
 from datetime import date
 
 import numpy as np
+import polars as pl
 import pytest
 
 torch = pytest.importorskip("torch")
@@ -88,3 +89,30 @@ def test_seed_average_ranks_then_means():
     m = neural.seed_average([(0, a), (1, b)]).sort("symbol")
     assert np.allclose(m["score"].to_numpy(), [(1 / 3 + 1) / 2, (2 / 3 + 1 / 3) / 2, (1 + 2 / 3) / 2])
     assert neural.seed_average([(0, a)])["score"].to_list() == [1.0, 2.0, 3.0]
+
+
+def test_live_models_load_and_score_the_latest_day(tmp_path):
+    import json
+    from dataclasses import asdict
+
+    p = synthetic(n_sym=40, n_days=300)
+    feats = ["f0", "f1"]
+    cube = seqdata.build(p, feats, "y5", date(2018, 1, 1), date(2019, 12, 31))
+    days = seqdata.split_live(cube, date(2018, 1, 1), embargo=10, valid_days=20)
+    med, sc = seqdata.scale(cube, days["train"])
+    for seed in (0, 1):
+        c = neural.NNConfig(d_model=16, layers=1, lookback=8, steps=4, eval_every=2, warmup=2, batch_stocks=40,
+                            seed=seed)  # fmt: skip
+        model, _, _ = neural.train_fold(cube, days, c)
+        d = tmp_path / neural.LIVE_PREFIX / f"seed={seed}"
+        d.mkdir(parents=True)
+        torch.save(model.state_dict(), d / "model.pt")
+        meta = {"seed": seed, "config": asdict(c), "features": feats, "median": med.tolist(), "scale": sc.tolist(),
+                "data_last_date": str(cube.dates[-1])}  # fmt: skip
+        (d / "live.json").write_text(json.dumps(meta))
+    models = neural.load_live(tmp_path)
+    out = neural.score_live(p, models)
+    last = p["date"].max()
+    assert len(models) == 2
+    assert out.height == p.filter(pl.col("date") == last).height
+    assert out["score"].is_between(0, 1).all()  # two seeds: averaged percentile ranks

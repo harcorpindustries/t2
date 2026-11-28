@@ -97,3 +97,17 @@ def test_pca_needs_enough_training_rows():
     except ValueError:
         return
     raise AssertionError("expected a ValueError")
+
+
+def test_apply_scale_matches_scale_and_live_split():
+    p = synthetic(n_sym=30, n_days=260)
+    a = seqdata.build(p, ["f0", "f1"], "y5", date(2018, 1, 1), date(2019, 12, 31))
+    b = seqdata.build(p, ["f0", "f1"], "y5", date(2018, 1, 1), date(2019, 12, 31))
+    days = seqdata.split_live(a, date(2018, 1, 1), embargo=10, valid_days=20)
+    assert len(days["test"]) == 0 and len(days["valid"]) == 20
+    assert days["train"][-1] < days["valid"][0] - 10
+    labelled = (np.isfinite(a.label) & a.present).any(axis=1)
+    assert labelled[days["valid"]].all() and days["valid"][-1] == np.nonzero(labelled)[0][-1]
+    med, sc = seqdata.scale(a, days["train"])
+    seqdata.apply_scale(b, med, sc)
+    assert np.array_equal(a.x, b.x)
