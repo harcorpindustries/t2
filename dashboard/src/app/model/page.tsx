@@ -11,6 +11,13 @@ type Meta = {
   importance: { feature: string; splits: number }[];
   history: { trained_on: string; data_last_date: string; train_rows: number; code_commit: string; data_commit: string }[];
   challengers?: Challenger[];
+  live?: Live;
+};
+
+type Live = {
+  name: string; weight: number; config: Record<string, number>; seeds: number[]; ic: number; max_drawdown: number;
+  annual_return: number; years: number[]; run: string; promoted: string; how: string; universe: string; margin: number;
+  history: { promoted: string; name: string; how: string; ic: number; max_drawdown: number; run: string; replaced?: string }[];
 };
 
 type Scores = { ic: number; ic_hit: number; long_hit: number; annual: number; sharpe: number; max_dd: number };
@@ -42,7 +49,7 @@ export default function ModelPage() {
   const rolling = ics.length >= 5 ? ics.slice(-20).reduce((a, b) => a + b, 0) / Math.min(20, ics.length) : null;
   return (
     <>
-      <PageTitle sub="The model the paper book trades. Retrained every Sunday on GitHub Actions; every version is kept on Hugging Face.">
+      <PageTitle sub="What the paper book trades: LightGBM, the neural model or a blend, whichever tested best (promoted automatically). Retrained every Sunday on GitHub Actions; every version is kept on Hugging Face.">
         Model
       </PageTitle>
       <ErrorNote error={error} onRetry={reload} />
@@ -58,8 +65,10 @@ export default function ModelPage() {
               sub={rolling == null ? "needs 5 scored signal days" : rolling > 0 ? "still ranks better than chance" : "watch: no skill lately"} />
           </div>
 
+          {data.live && <LiveSetup live={data.live} />}
+
           <div className="grid gap-5 xl:grid-cols-2">
-            <Card title="What the model leans on" action={<span className="text-xs text-muted-foreground">share of tree splits, top 20</span>}>
+            <Card title="LightGBM: what it leans on" action={<span className="text-xs text-muted-foreground">share of tree splits, top 20</span>}>
               <HBars items={(data.importance ?? []).slice(0, 20).map((i) => ({ name: label(i.feature), value: i.splits / total }))}
                 format={(v) => `${(v * 100).toFixed(1)}%`} height={24} />
             </Card>
@@ -82,7 +91,7 @@ export default function ModelPage() {
             </div>
           </div>
 
-          <Card title="Challengers" action={<span className="text-xs text-muted-foreground">same years, same tests, same cash book</span>}>
+          <Card title="Comparisons" action={<span className="text-xs text-muted-foreground">same years, same tests, same book; the best eligible setup is promoted</span>}>
             {!(data.challengers ?? []).length ? (
               <p className="py-6 text-sm text-muted-foreground">The first neural challenger is training on GitHub Actions. Its comparison appears here when it finishes.</p>
             ) : (data.challengers ?? []).map((c) => (
@@ -93,14 +102,14 @@ export default function ModelPage() {
                   <Badge kind={c.verdict.includes("beats") ? "ok" : "muted"}>{c.verdict}</Badge>
                   {c.agreement != null && <span className="text-xs text-muted-foreground">picks agree {c.agreement.toFixed(2)}</span>}
                 </div>
-                <Table head={["Model", "Rank IC", "IC > 0 days", "Top-10 up days", "Cash book / year", "Sharpe", "Max drawdown"]}
+                <Table head={["Model", "Rank IC", "IC > 0 days", "Top-10 up days", "Book / year", "Sharpe", "Max drawdown"]}
                   rows={([["Neural", c.neural], ["LightGBM champion", c.lightgbm], ...(c.blends ?? []).map((b) => [b.label, b.scores])] as [string, Scores][]).map(([n, r]) => [
                     n, r.ic.toFixed(4), pct(r.ic_hit, 0, false), pct(r.long_hit, 0, false), pct(r.annual, 1), r.sharpe.toFixed(2), pct(r.max_dd, 1)])} />
               </div>
             ))}
           </Card>
 
-          <Card title="Training history">
+          <Card title="LightGBM training history">
             <Table head={["Trained on", "Data up to", "Rows", "Code", "Data"]}
               rows={[...(data.history ?? [])].reverse().map((h) => [h.trained_on, h.data_last_date, h.train_rows?.toLocaleString("en-IN") ?? "–",
                 <code key="c" className="font-mono text-xs">{h.code_commit?.slice(0, 8)}</code>, <code key="d" className="font-mono text-xs">{h.data_commit?.slice(0, 8)}</code>])}
@@ -109,5 +118,31 @@ export default function ModelPage() {
         </div>
       )}
     </>
+  );
+}
+
+/** The promoted setup: which model mix trades, why, and earlier promotions. */
+function LiveSetup({ live }: { live: Live }) {
+  const c = live.config ?? {};
+  const neural = live.weight > 0;
+  const mix = !neural ? "LightGBM alone" : live.weight >= 1 ? "Neural alone" : `${Math.round(live.weight * 100)}% neural + ${Math.round((1 - live.weight) * 100)}% LightGBM (rank average)`;
+  return (
+    <Card title="Live setup" action={<Badge kind={live.how === "automatic" ? "ok" : "muted"}>{live.how === "automatic" ? "promoted automatically" : "promoted by hand"} · {live.promoted}</Badge>}>
+      <div className="mb-4 flex flex-wrap gap-x-10 gap-y-5">
+        <Stat label="Trades" value={live.name} sub={mix} />
+        <Stat label="Tested rank IC" value={live.ic.toFixed(4)} sub={`${live.years[0]}–${live.years[live.years.length - 1]}, walk-forward`} />
+        <Stat label="Worst drop (test)" value={pct(live.max_drawdown, 1)} sub={`book ${pct(live.annual_return, 1)} / year`} />
+        {neural && <Stat label="Neural model" value={`width ${c.d_model ?? "–"}, dropout ${c.dropout ?? "–"}`}
+          sub={`${c.news_dims ? `headline inputs ${c.news_dims}` : "no headline inputs"} · ${live.seeds?.length ?? 1} seeds averaged`} />}
+      </div>
+      <p className="mb-4 text-xs text-muted-foreground">
+        After every full comparison, the setup with the highest rank IC whose worst drop is no deeper than LightGBM&apos;s replaces this one
+        if its IC is more than {live.margin} higher. Stocks only (no ETFs); universe {live.universe}.
+      </p>
+      <Table head={["Promoted", "Setup", "How", "Rank IC", "Worst drop", "Replaced", "Run"]}
+        rows={live.history.map((h) => [h.promoted, h.name, h.how, h.ic?.toFixed(4) ?? "–", pct(h.max_drawdown, 1), h.replaced ?? "–",
+          <code key="r" className="font-mono text-xs">{h.run}</code>])}
+        empty="No automatic promotion yet: the setup above was chosen by hand." />
+    </Card>
   );
 }
