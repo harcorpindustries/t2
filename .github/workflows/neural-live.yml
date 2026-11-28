@@ -1,0 +1,51 @@
+name: neural-live
+
+# The neural half of the cash book's 50/50 blend (promoted 2026-11-28): the regularised setup trained on all data
+# so far, one job per seed (averaged when scoring), published to the model repo (neural-cash/seed=N/).
+# The daily signals job loads it; when it is missing or fails, the signals fall back to LightGBM alone.
+on:
+  schedule:
+    - cron: "30 16 * * 0"  # Sunday 22:00 IST, with the LightGBM retrain
+  workflow_dispatch:
+    inputs:
+      steps:
+        description: Training steps
+        default: "3000"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: neural-live
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: uv sync --frozen
+      - run: uv pip install torch --index-url https://download.pytorch.org/whl/cpu
+      - run: uv run --no-sync pytest -q tests/test_neural.py tests/test_seqdata.py tests/test_champion_blend.py
+
+  train:
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      matrix:
+        seed: [0, 1, 2]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: uv sync --frozen
+      - run: uv pip install torch --index-url https://download.pytorch.org/whl/cpu
+      - name: Train seed ${{ matrix.seed }} on all data and publish
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: >
+          uv run --no-sync python -m t2.models.neural live --seed ${{ matrix.seed }}
+          --steps ${{ inputs.steps || '3000' }} --budget-min 320 --out out --publish

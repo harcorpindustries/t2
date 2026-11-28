@@ -40,6 +40,7 @@ class Champion:
     book: dict
     prefix: str  # model repo folder
     signals: str  # dataset folder
+    neural_weight: float = 0.0  # share of the neural model in a daily rank blend (0 = LightGBM alone)
 
 
 CHAMPIONS = {
@@ -54,6 +55,7 @@ CHAMPIONS = {
         {"k": 3, "exit_k": 200, "notional_per_position": 16_000.0, "vehicle": "delivery", "long_only": True},
         "champion-cash",
         "signals-cash",
+        neural_weight=0.5,  # promoted 2026-11-28: 50/50 blend beat LightGBM alone on rank IC in all 8 test years
     ),
 }
 
@@ -130,6 +132,52 @@ def score_latest(p: pl.DataFrame, model: lgb.Booster, feats: list[str]) -> pl.Da
     )
 
 
+def blend_signals(sig: pl.DataFrame, nn_scores: pl.DataFrame, w: float) -> pl.DataFrame:
+    """Re-rank the day's LightGBM signals by `w` x neural percentile rank + (1 - w) x LightGBM percentile rank.
+
+    Stocks the neural model did not score keep only their LightGBM rank. The model scores are kept as
+    lgb_score and nn_score."""
+    pct = (pl.col("score").rank() / pl.col("score").count()).alias("r")
+    j = (
+        sig.drop("rank")
+        .with_columns(pct)
+        .join(
+            nn_scores.select("symbol", pl.col("score").alias("nn_score")).with_columns(
+                (pl.col("nn_score").rank() / pl.col("nn_score").count()).alias("r_nn")
+            ),
+            on="symbol",
+            how="left",
+        )
+    )
+    return (
+        j.with_columns(
+            pl.col("score").alias("lgb_score"),
+            pl.when(pl.col("r_nn").is_not_null())
+            .then(w * pl.col("r_nn") + (1 - w) * pl.col("r"))
+            .otherwise(pl.col("r"))
+            .alias("score"),
+        )
+        .drop("r", "r_nn")
+        .sort("score", descending=True)
+        .with_row_index("rank", offset=1)
+    )
+
+
+def add_neural(sig: pl.DataFrame, p: pl.DataFrame, w: float) -> tuple[pl.DataFrame, str]:
+    """The blend when the neural models load and score; LightGBM alone (with a warning) when they do not."""
+    try:
+        from t2.models import neural
+
+        models = neural.load_live()
+        nn_scores = neural.score_live(p, models)
+        trained = max(m["data_last_date"] for _, m in models)
+        print(f"neural: {len(models)} seeds trained to {trained}, {nn_scores.height} stocks scored", flush=True)
+        return blend_signals(sig, nn_scores, w).with_columns(pl.lit(trained).alias("nn_data_last_date")), "blend"
+    except Exception as exc:  # the blend is an upgrade: never lose the day's signals over it
+        print(f"::warning::neural model unavailable ({type(exc).__name__}: {exc}); LightGBM alone", flush=True)
+        return sig, "lightgbm"
+
+
 def lots(root: Path, session: date) -> pl.DataFrame:
     """Near-month stock futures for the session: expiry and lot size per symbol (rolled 3+ days before expiry)."""
     fo = eod.table(root, "fo_daily").filter((pl.col("date") == session) & (pl.col("instrument") == "FUTSTK"))
@@ -155,18 +203,23 @@ def cmd_signals(data: Path, name: str, max_age_days: int) -> None:
     age = (date.today() - session).days
     if age > max_age_days:
         raise SystemExit(f"stale data: latest session {session} is {age} days old (max {max_age_days})")
+    used = "lightgbm"
+    if ch.neural_weight:
+        sig, used = add_neural(sig, p, ch.neural_weight)
     sig = sig.join(lots(data, session), on="symbol", how="left").with_columns(
-        pl.lit(meta["data_last_date"]).alias("model_data_last_date"), pl.lit(meta["code_commit"]).alias("model_commit")
+        pl.lit(used).alias("model"),
+        pl.lit(meta["data_last_date"]).alias("model_data_last_date"),
+        pl.lit(meta["code_commit"]).alias("model_commit"),
     )
     missing = sig.filter(pl.col("lot_size").is_null()).height
-    print(f"signals for {session}: {sig.height} stocks ({missing} without a futures lot)")
+    print(f"signals for {session} ({used}): {sig.height} stocks ({missing} without a futures lot)")
     print(sig.head(10).select("rank", "symbol", "score", "close", "lot_size"))
     print(sig.tail(10).select("rank", "symbol", "score", "close", "lot_size"))
     with tempfile.TemporaryDirectory() as tmp:
         out = Path(tmp) / ch.signals / f"date={session}.parquet"
         out.parent.mkdir(parents=True)
         sig.write_parquet(out)
-        hf_store.upload_folder(Path(tmp), f"{name} signals for {session} ({sig.height} stocks)")
+        hf_store.upload_folder(Path(tmp), f"{name} signals for {session} ({sig.height} stocks, {used})")
 
 
 def main(argv: list[str] | None = None) -> int:
