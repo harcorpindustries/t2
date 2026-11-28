@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date
+from pathlib import Path
 
 import numpy as np
 import polars as pl
@@ -177,3 +178,23 @@ def news_columns(keys: pl.DataFrame, vecs: np.ndarray, fit_before: date, k: int)
     """Headline vectors per (date, symbol) compressed to k numbers, the compression fitted before `fit_before`."""
     mean, comp = news_fit(keys, vecs, fit_before, k)
     return news_project(keys, vecs, mean, comp)
+
+
+def fetch_all(root: Path) -> float:
+    """Download everything the neural folds read; returns GB. Run once per workflow run and shared with the
+    training jobs: dozens of parallel jobs each downloading exceed the Hub's limit (1,000 requests / 5 min)."""
+    from t2.features import eod, extra
+    from t2.news import embed
+
+    eod.fetch(root, fno=True)
+    extra.fetch_news(root)
+    embed.fetch(root, table="news_emb")
+    return sum(f.stat().st_size for f in root.rglob("*") if f.is_file()) / 1e9
+
+
+if __name__ == "__main__":  # python -m t2.models.seqdata fetch data/hf
+    import sys
+
+    if len(sys.argv) != 3 or sys.argv[1] != "fetch":
+        raise SystemExit("usage: python -m t2.models.seqdata fetch <folder>")
+    print(f"{sys.argv[2]}: {fetch_all(Path(sys.argv[2])):.2f} GB", flush=True)
