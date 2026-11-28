@@ -1,7 +1,8 @@
 name: neural-live
 
-# The neural part of the cash book's promoted setup (t2.models.promote, live/cash.json on the model repo), trained
-# on all data so far, one job per seed (averaged when scoring), published to the model repo (neural-cash/seed=N/).
+# The neural part of each book's promoted setup (t2.models.promote, live/<book>.json on the model repo), trained
+# on all data so far, one job per book and seed (seeds averaged when scoring), published to the model repo
+# (neural-<book>/seed=N/). A book whose promoted setup is LightGBM alone finishes at once.
 # Runs weekly, and right after an automatic promotion; then the day's signals are scored again with it.
 # The daily signals job loads it; when it is missing or fails, the signals fall back to LightGBM alone.
 on:
@@ -38,17 +39,18 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        book: [cash, futures]
         seed: [0, 1, 2]
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
       - run: uv sync --frozen
       - run: uv pip install torch --index-url https://download.pytorch.org/whl/cpu
-      - name: Train seed ${{ matrix.seed }} on all data and publish
+      - name: Train ${{ matrix.book }} seed ${{ matrix.seed }} on all data and publish
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
         run: >
-          uv run --no-sync python -m t2.models.neural live --seed ${{ matrix.seed }}
+          uv run --no-sync python -m t2.models.neural live --book ${{ matrix.book }} --seed ${{ matrix.seed }}
           ${{ inputs.steps && format('--steps {0}', inputs.steps) || '' }} --budget-min 320 --out out --publish
 
   refresh:

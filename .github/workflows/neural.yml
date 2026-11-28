@@ -133,23 +133,33 @@ jobs:
           path: reports/neural
           run-id: ${{ inputs.from_run || github.run_id }}
           github-token: ${{ github.token }}
-      - name: Compare with the LightGBM champion
+      - name: Compare with the LightGBM champions (cash book, then futures book)
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
-        run: uv run --no-sync python -m t2.models.neural compare --folds reports/neural --out reports/compare --publish
-      - name: Promote the best setup if it beats the live one
+        run: |
+          for book in cash futures; do
+            uv run --no-sync python -m t2.models.neural compare --book "$book" --folds reports/neural \
+              --out "reports/compare/$book" --publish
+          done
+      - name: Promote the best setup of each book if it beats the live one
         id: promote
         if: github.ref == 'refs/heads/main'
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
-        run: uv run --no-sync python -m t2.models.promote check --summary reports/compare/summary.json --publish
+        run: |
+          for book in cash futures; do
+            uv run --no-sync python -m t2.models.promote check --book "$book" \
+              --summary "reports/compare/$book/summary.json" --publish
+          done
       - name: Train the newly promoted neural model
-        if: steps.promote.outputs.promoted == 'true' && steps.promote.outputs.neural == 'true'
+        if: steps.promote.outputs.neural_cash == 'true' || steps.promote.outputs.neural_futures == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh workflow run neural-live.yml -R ${{ github.repository }}
       - name: Score the latest session with the newly promoted setup
-        if: steps.promote.outputs.promoted == 'true' && steps.promote.outputs.neural != 'true'
+        if: >
+          steps.promote.outputs.promoted == 'true' && steps.promote.outputs.neural_cash != 'true'
+          && steps.promote.outputs.neural_futures != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh workflow run signals.yml -R ${{ github.repository }}

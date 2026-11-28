@@ -567,8 +567,10 @@ def _model() -> dict:
     challengers = []
     try:
         tree = HfApi(token=token).list_repo_tree(repo, path_in_repo="experiments/neural")
-        for f in sorted((x.path for x in tree if x.path.endswith(".json")), reverse=True)[:5]:
+        for f in sorted((x.path for x in tree if x.path.endswith(".json")), reverse=True)[:12]:
             r = json.loads(Path(hf_hub_download(repo, f, token=token)).read_text())
+            if r.get("book", "cash") != name or len(challengers) >= 5:  # this book's comparisons only
+                continue
             row = {
                 "name": r.get("name", "Neural (Mamba + cross-stock attention)"),
                 "finished": r.get("finished"),

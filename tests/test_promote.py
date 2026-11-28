@@ -49,7 +49,7 @@ def test_short_runs_and_headline_models_are_not_eligible():
 
 
 def test_lightgbm_can_win_back():
-    live = promote.DEFAULT | {"ic": 0.08}
+    live = promote.DEFAULTS["cash"] | {"ic": 0.08}
     best, _ = promote.pick(_res(nn=(0.05, -0.5), b5=(0.07, -0.5), b25=(0.08, -0.5), lgb=(0.0907, -0.4)), live)
     assert best is not None and best["weight"] == 0.0 and best["config"] == {}
 
