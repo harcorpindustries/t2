@@ -35,8 +35,8 @@ jobs:
       matrix:
         year: ${{ fromJSON(needs.years.outputs.list) }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v7
       - run: uv sync --frozen
       - name: Backfill ${{ matrix.year }}
         env:
@@ -48,15 +48,15 @@ jobs:
     if: always()
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v7
       - run: uv sync --frozen
       - name: Audit for gaps
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
         run: uv run python -m t2.data.collect_nse audit | tee audit.json
       - if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: nse-audit
           path: audit.json

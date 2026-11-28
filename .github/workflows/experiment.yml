@@ -36,8 +36,8 @@ jobs:
       matrix:
         extras: ${{ fromJSON(inputs.extras) }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v7
       - run: uv sync --frozen
       - name: Name
         id: n
@@ -56,7 +56,7 @@ jobs:
           uv run python -m t2.backtest.holding run --offline
           --preds reports/${{ steps.n.outputs.name }}/preds.parquet --exit-k ${{ inputs.exit_k }} ${{ inputs.book }}
           --out reports/${{ steps.n.outputs.name }}/holding
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         if: always()
         with:
           name: exp-${{ steps.n.outputs.name }}-${{ github.run_id }}
