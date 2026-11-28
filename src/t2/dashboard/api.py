@@ -589,7 +589,31 @@ def _model() -> dict:
     except Exception:  # no experiments yet
         pass
     meta["challengers"] = challengers
+    meta["live"] = _live_setup(repo, token, name)
     return meta
+
+
+def _live_setup(repo: str, token: str | None, book: str) -> dict:
+    """The setup the book trades (chosen by the automatic promotion) and its promotion history."""
+    from huggingface_hub import HfApi, hf_hub_download
+
+    from t2.models import promote  # no ML libraries: the rule and the defaults only
+
+    try:
+        live = json.loads(Path(hf_hub_download(repo, promote.live_path(book), token=token)).read_text())
+    except Exception:  # not promoted automatically yet
+        live = dict(promote.DEFAULTS[book])
+    history = []
+    try:
+        tree = HfApi(token=token).list_repo_tree(repo, path_in_repo=f"live/history/{book}")
+        for f in sorted((x.path for x in tree if x.path.endswith(".json")), reverse=True)[:10]:
+            h = json.loads(Path(hf_hub_download(repo, f, token=token)).read_text())
+            history.append({k: h.get(k) for k in ("promoted", "name", "how", "ic", "max_drawdown", "run", "replaced")})
+    except Exception:
+        pass
+    keep = ("name", "weight", "config", "seeds", "ic", "max_drawdown", "annual_return", "years", "run", "promoted",
+            "how", "universe")  # fmt: skip
+    return {k: live.get(k) for k in keep} | {"history": history, "margin": promote.MARGIN}
 
 
 def _scores(r: dict) -> dict:
