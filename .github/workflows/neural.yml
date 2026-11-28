@@ -142,6 +142,9 @@ jobs:
 
   compare:
     needs: [check, stage3]
+    concurrency:
+      group: promote  # two runs finishing together must not both promote against the same live setup
+      cancel-in-progress: false
     if: always() && (inputs.from_run != '' || needs.check.result == 'success')
     runs-on: ubuntu-latest
     timeout-minutes: 120
