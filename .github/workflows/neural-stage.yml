@@ -15,6 +15,7 @@ on:
       d_model: { type: string, required: true }
       lookback: { type: string, required: true }
       news_dims: { type: string, required: true }
+      data_artifact: { type: string, default: "" }
 
 jobs:
   train:
@@ -25,6 +26,11 @@ jobs:
       - uses: astral-sh/setup-uv@v7
       - run: uv sync --frozen
       - run: uv pip install torch --index-url https://download.pytorch.org/whl/cpu
+      - if: inputs.data_artifact != ''  # the run's shared copy of the dataset (no Hub downloads per job)
+        uses: actions/download-artifact@v7
+        with:
+          name: ${{ inputs.data_artifact }}
+          path: data/hf
       - if: inputs.prev != ''
         uses: actions/download-artifact@v7
         with:
@@ -40,6 +46,7 @@ jobs:
           --lookback ${{ inputs.lookback }} --news-dims ${{ inputs.news_dims }}
           --seed ${{ inputs.seed }} $EXTRA --budget-min 300 --out out
           ${{ inputs.prev != '' && '--resume prev' || '' }} ${{ inputs.final && '--final' || '' }}
+          ${{ inputs.data_artifact != '' && '--offline' || '' }}
       - uses: actions/upload-artifact@v6
         with:
           name: ${{ inputs.out }}
