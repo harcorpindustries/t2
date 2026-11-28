@@ -95,13 +95,13 @@ def test_live_models_load_and_score_the_latest_day(tmp_path):
     import json
     from dataclasses import asdict
 
-    p = synthetic(n_sym=40, n_days=300)
+    p = synthetic(n_sym=60, n_days=300)  # training days need 50+ stocks
     feats = ["f0", "f1"]
     cube = seqdata.build(p, feats, "y5", date(2018, 1, 1), date(2019, 12, 31))
     days = seqdata.split_live(cube, date(2018, 1, 1), embargo=10, valid_days=20)
     med, sc = seqdata.scale(cube, days["train"])
     for seed in (0, 1):
-        c = neural.NNConfig(d_model=16, layers=1, lookback=8, steps=4, eval_every=2, warmup=2, batch_stocks=40,
+        c = neural.NNConfig(d_model=16, layers=1, lookback=8, steps=4, eval_every=2, warmup=2, batch_stocks=60,
                             seed=seed)  # fmt: skip
         model, _, _ = neural.train_fold(cube, days, c)
         d = tmp_path / neural.LIVE_PREFIX / f"seed={seed}"
