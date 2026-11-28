@@ -17,6 +17,12 @@ from t2.data import hf_store
 
 SERIES = ("EQ",)  # BE/BZ are trade-for-trade (no intraday), SME series are illiquid
 MIN_TURNOVER = 5e7  # Rs 5 crore 20-day median turnover
+# Exchange-traded funds (money-market, index, gold) are not stocks: liquid funds barely move, so a return model
+# ranks them high for being safe, not for expected gain. Fund units carry INF ISINs (shares: INE); the symbol
+# pattern catches rows without an ISIN.
+ETF_ISIN = "INF"
+ETF_SYMBOL = r"(ETF|BEES|IETF)$|^LIQUID"
+UNIVERSE = "stocks-only-2026-11-29"  # bump when the universe rules change: comparisons across versions differ
 MIN_PRICE = 20.0
 MIN_HISTORY = 120
 
@@ -69,11 +75,17 @@ def table(root: Path, name: str) -> pl.LazyFrame:
     return pl.scan_parquet(root / name / "**" / "*.parquet")
 
 
+def is_etf(columns: list[str] | None = None) -> pl.Expr:
+    by_symbol = pl.col("symbol").str.contains(ETF_SYMBOL)
+    if columns is not None and "isin" not in columns:
+        return by_symbol
+    return pl.col("isin").fill_null("").str.starts_with(ETF_ISIN) | by_symbol
+
+
 def load(root: Path) -> pl.DataFrame:
-    eq = (
-        table(root, "eq_daily")
-        .filter(pl.col("series").is_in(SERIES))
-        .select("date", "symbol", "open", "high", "low", "close", "prev_close", "volume", "turnover")
+    eq = table(root, "eq_daily")
+    eq = eq.filter(pl.col("series").is_in(SERIES), ~is_etf(eq.collect_schema().names())).select(
+        "date", "symbol", "open", "high", "low", "close", "prev_close", "volume", "turnover"
     )
     dl = table(root, "eq_delivery").filter(pl.col("series").is_in(SERIES))
     dl = dl.select("date", "symbol", "deliverable_pct").unique(["date", "symbol"])

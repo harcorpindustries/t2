@@ -569,8 +569,11 @@ def cmd_compare(a: argparse.Namespace) -> None:
         return dict(zip(by["y"].to_list(), by["ic"].to_list(), strict=True))
 
     cfg = nn_folds[0]["config"]
+    from t2.features import eod
+
     res: dict = {
         "years": years,
+        "universe": eod.UNIVERSE,
         "name": model_name(cfg, len(seeds)),
         "seeds": seeds,
         "neural": {

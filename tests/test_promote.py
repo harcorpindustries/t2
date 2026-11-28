@@ -52,3 +52,11 @@ def test_lightgbm_can_win_back():
     live = promote.DEFAULT | {"ic": 0.08}
     best, _ = promote.pick(_res(nn=(0.05, -0.5), b5=(0.07, -0.5), b25=(0.08, -0.5), lgb=(0.0907, -0.4)), live)
     assert best is not None and best["weight"] == 0.0 and best["config"] == {}
+
+
+def test_new_universe_promotes_the_best_outright():
+    live = promote.DEFAULT | {"ic": 0.2}  # numbers from the old universe
+    res = _res() | {"universe": "stocks-only"}
+    best, why = promote.pick(res, live)
+    assert best is not None and best["universe"] == "stocks-only" and "new stock universe" in why[-1]
+    assert promote.pick(res, best)[0] is None  # same universe and setup afterwards: nothing to do

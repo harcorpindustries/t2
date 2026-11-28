@@ -95,3 +95,15 @@ def test_trade_universe_subset_trains_on_wider_panel():
     folds, preds = walk_forward(subset, [2020], Config(train_years=1, rounds=20, top_k=3), train_panel=panel)
     assert set(preds["symbol"].unique()) <= {f"S{i:02d}" for i in range(15)}
     assert folds[0]["train_rows"] > subset.filter(pl.col("date").dt.year() == 2019).height
+
+
+def test_etfs_are_not_stocks():
+    from t2.features.eod import is_etf
+
+    df = pl.DataFrame(
+        {"symbol": ["RELIANCE", "NIFTYBEES", "LIQUIDCASE", "PVTBANIETF", "GOLDETF", "TCS", "ODD"],
+         "isin": ["INE002A01018", "INF204KB14I2", None, "INF109KC1Y56", "INF200KA16D8", "INE467B01029",
+                  "INF000000000"]}
+    )  # fmt: skip
+    assert df.filter(~is_etf())["symbol"].to_list() == ["RELIANCE", "TCS"]
+    assert df.drop("isin").filter(~is_etf(["symbol"]))["symbol"].to_list() == ["RELIANCE", "TCS", "ODD"]

@@ -95,6 +95,7 @@ def cmd_train(data: Path, name: str) -> None:
         "data_last_date": str(last),
         "train_rows": window.filter(pl.col(ch.recipe.target).is_not_null()).height,
         "recipe": asdict(ch.recipe),
+        "universe": eod.UNIVERSE,
         "book": ch.book,
         "features": features(ch.recipe),
         "code_commit": git_sha(),
