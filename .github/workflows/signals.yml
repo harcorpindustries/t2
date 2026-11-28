@@ -28,8 +28,8 @@ jobs:
       group: gdelt-daily  # one writer of the news tables at a time
       cancel-in-progress: false
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v7
       - run: uv sync --frozen
       - name: Collect this month's missing news files
         env:
@@ -58,8 +58,8 @@ jobs:
         book: [futures, cash]
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v7
       - run: uv sync --frozen
       - name: CPU torch, to blend in the neural model when its book's promoted setup uses it
         run: uv pip install torch --index-url https://download.pytorch.org/whl/cpu

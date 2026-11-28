@@ -27,8 +27,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 300
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v7
       - run: uv sync --frozen
       - name: Walk-forward LightGBM baseline
         env:
@@ -39,7 +39,7 @@ jobs:
           --target ${{ inputs.target || 'y1' }}
           --train-years ${{ inputs.train_years || '6' }}
           --out reports/baseline
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: baseline-${{ inputs.target || 'y1' }}-${{ github.run_id }}
           path: reports/baseline

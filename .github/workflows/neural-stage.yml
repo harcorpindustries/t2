@@ -21,12 +21,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 355
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v7
       - run: uv sync --frozen
       - run: uv pip install torch --index-url https://download.pytorch.org/whl/cpu
       - if: inputs.prev != ''
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           name: ${{ inputs.prev }}
           path: prev
@@ -40,7 +40,7 @@ jobs:
           --lookback ${{ inputs.lookback }} --news-dims ${{ inputs.news_dims }}
           --seed ${{ inputs.seed }} $EXTRA --budget-min 300 --out out
           ${{ inputs.prev != '' && '--resume prev' || '' }} ${{ inputs.final && '--final' || '' }}
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: ${{ inputs.out }}
           path: out
