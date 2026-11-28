@@ -373,9 +373,8 @@ def cmd_fold(a: argparse.Namespace) -> None:
 
 
 # ----- the model that trades: trained on everything so far, scored daily -----
-# The setup promoted on 2026-11-28 (3-seed average, 50/50 rank blend with the LightGBM cash champion):
+# The architecture comes from the promoted setup (t2.models.promote: live/cash.json), applied over these defaults.
 LIVE = NNConfig(d_model=64, lookback=60, news_dims=0, dropout=0.3, weight_decay=0.1, eval_every=100, steps=3000)
-LIVE_SEEDS = (0, 1, 2)
 LIVE_PREFIX = "neural-cash"  # model repo folder: <prefix>/seed=<n>/{model.pt, live.json}
 
 
@@ -385,10 +384,18 @@ def live_cube(panel: pl.DataFrame, feats: list[str], start: date, end: date) -> 
 
 def cmd_live(a: argparse.Namespace) -> None:
     """Train one seed of the live model on all labelled data (the champion's 6-year window) and publish it."""
+    from t2.models import promote
     from t2.models.champion import MODEL_REPO, git_sha
 
+    live = promote.current()
+    if not live["weight"]:
+        print(f"promoted setup is {live['name']}: no neural model to train", flush=True)
+        return
     torch.set_num_threads(os.cpu_count() or 4)
-    c = NNConfig(**(asdict(LIVE) | {"seed": a.seed, "steps": a.steps}))
+    over = {"seed": a.seed} | ({"steps": a.steps} if a.steps else {})
+    c = NNConfig(**(asdict(LIVE) | {k: v for k, v in live["config"].items() if k in promote.NN_KEYS} | over))
+    if c.news_dims:
+        raise SystemExit("the promoted setup uses headline vectors, which are not embedded daily yet")
     t0 = time.time()
     panel, _ = load_panels(RECIPE, Path(a.data), a.offline)
     feats = features(RECIPE)
@@ -405,6 +412,8 @@ def cmd_live(a: argparse.Namespace) -> None:
     meta = {
         "name": LIVE_PREFIX,
         "seed": a.seed,
+        "weight": live["weight"],
+        "setup": f"{live['name']} (promoted {live['promoted']}, run {live['run']})",
         "trained_on": str(date.today()),
         "data_last_date": str(last),
         "valid_last_date": str(cube.dates[days["valid"][-1]]),
@@ -441,14 +450,23 @@ def load_live(folder: Path | None = None) -> list[tuple[T2Net, dict]]:
 
         folder = Path(snapshot_download(MODEL_REPO, allow_patterns=[f"{LIVE_PREFIX}/*/*"],
                                         token=os.environ.get("HF_TOKEN")))  # fmt: skip
+    metas = [(f, json.loads(f.read_text())) for f in sorted((folder / LIVE_PREFIX).glob("seed=*/live.json"))]
+    if not metas:
+        raise FileNotFoundError(f"no {LIVE_PREFIX} models found")
+
+    def setup(m: dict) -> str:  # seeds of one setup share everything but the seed
+        return json.dumps({k: v for k, v in m["config"].items() if k != "seed"} | {"w": m.get("weight")},
+                          sort_keys=True)  # fmt: skip
+
+    newest = setup(max(metas, key=lambda fm: (fm[1]["trained_on"], fm[1]["data_last_date"]))[1])
     out = []
-    for f in sorted((folder / LIVE_PREFIX).glob("seed=*/live.json")):
-        meta = json.loads(f.read_text())
+    for f, meta in metas:
+        if setup(meta) != newest:  # a seed left over from an earlier setup (e.g. its retrain failed)
+            print(f"skipping {f.parent.name}: trained for an earlier setup", flush=True)
+            continue
         m = T2Net(len(meta["features"]) + 1, NNConfig(**meta["config"]))
         m.load_state_dict(torch.load(f.parent / "model.pt", weights_only=True))
         out.append((m, meta))
-    if not out:
-        raise FileNotFoundError(f"no {LIVE_PREFIX} models found")
     return out
 
 
@@ -653,7 +671,7 @@ def main(argv: list[str] | None = None) -> int:
     f.add_argument("--final", action="store_true", help="last job: finish with the best weights even if cut short")
     lv = sub.add_parser("live", help="train one seed of the live model on all data so far")
     lv.add_argument("--seed", type=int, default=0)
-    lv.add_argument("--steps", type=int, default=LIVE.steps)
+    lv.add_argument("--steps", type=int, help="override the promoted setup's training steps")
     lv.add_argument("--budget-min", type=float, help="stop training after this many minutes of the job")
     lv.add_argument("--publish", action="store_true")
     c = sub.add_parser("compare")

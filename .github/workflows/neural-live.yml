@@ -1,7 +1,8 @@
 name: neural-live
 
-# The neural half of the cash book's 50/50 blend (promoted 2026-11-28): the regularised setup trained on all data
-# so far, one job per seed (averaged when scoring), published to the model repo (neural-cash/seed=N/).
+# The neural part of the cash book's promoted setup (t2.models.promote, live/cash.json on the model repo), trained
+# on all data so far, one job per seed (averaged when scoring), published to the model repo (neural-cash/seed=N/).
+# Runs weekly, and right after an automatic promotion; then the day's signals are scored again with it.
 # The daily signals job loads it; when it is missing or fails, the signals fall back to LightGBM alone.
 on:
   schedule:
@@ -9,8 +10,8 @@ on:
   workflow_dispatch:
     inputs:
       steps:
-        description: Training steps
-        default: "3000"
+        description: Training steps (empty = the promoted setup's)
+        default: ""
 
 permissions:
   contents: read
@@ -28,7 +29,7 @@ jobs:
       - uses: astral-sh/setup-uv@v5
       - run: uv sync --frozen
       - run: uv pip install torch --index-url https://download.pytorch.org/whl/cpu
-      - run: uv run --no-sync pytest -q tests/test_neural.py tests/test_seqdata.py tests/test_champion_blend.py
+      - run: uv run --no-sync pytest -q tests/test_neural.py tests/test_seqdata.py tests/test_champion_blend.py tests/test_promote.py
 
   train:
     needs: check
@@ -48,4 +49,16 @@ jobs:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
         run: >
           uv run --no-sync python -m t2.models.neural live --seed ${{ matrix.seed }}
-          --steps ${{ inputs.steps || '3000' }} --budget-min 320 --out out --publish
+          ${{ inputs.steps && format('--steps {0}', inputs.steps) || '' }} --budget-min 320 --out out --publish
+
+  refresh:
+    needs: train
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Score the latest session again with the new models
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run signals.yml -R ${{ github.repository }}

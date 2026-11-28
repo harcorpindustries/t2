@@ -108,7 +108,7 @@ def test_live_models_load_and_score_the_latest_day(tmp_path):
         d.mkdir(parents=True)
         torch.save(model.state_dict(), d / "model.pt")
         meta = {"seed": seed, "config": asdict(c), "features": feats, "median": med.tolist(), "scale": sc.tolist(),
-                "data_last_date": str(cube.dates[-1])}  # fmt: skip
+                "data_last_date": str(cube.dates[-1]), "trained_on": "2026-11-28", "weight": 0.5}  # fmt: skip
         (d / "live.json").write_text(json.dumps(meta))
     models = neural.load_live(tmp_path)
     out = neural.score_live(p, models)
@@ -116,3 +116,18 @@ def test_live_models_load_and_score_the_latest_day(tmp_path):
     assert len(models) == 2
     assert out.height == p.filter(pl.col("date") == last).height
     assert out["score"].is_between(0, 1).all()  # two seeds: averaged percentile ranks
+
+
+def test_load_live_skips_seeds_of_an_earlier_setup(tmp_path):
+    import json
+    from dataclasses import asdict
+
+    for seed, width, when in ((0, 16, "2026-12-06"), (1, 16, "2026-12-06"), (2, 8, "2026-11-28")):
+        c = neural.NNConfig(d_model=width, layers=1, lookback=4, seed=seed)
+        d = tmp_path / neural.LIVE_PREFIX / f"seed={seed}"
+        d.mkdir(parents=True)
+        torch.save(neural.T2Net(3, c).state_dict(), d / "model.pt")
+        meta = {"seed": seed, "config": asdict(c), "features": ["f0", "f1"], "data_last_date": when,
+                "trained_on": when, "weight": 0.5}  # fmt: skip
+        (d / "live.json").write_text(json.dumps(meta))
+    assert sorted(m["seed"] for _, m in neural.load_live(tmp_path)) == [0, 1]

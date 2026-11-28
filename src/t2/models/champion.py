@@ -40,7 +40,7 @@ class Champion:
     book: dict
     prefix: str  # model repo folder
     signals: str  # dataset folder
-    neural_weight: float = 0.0  # share of the neural model in a daily rank blend (0 = LightGBM alone)
+    blend: bool = False  # rank-blend in the neural model at the promoted weight (t2.models.promote)
 
 
 CHAMPIONS = {
@@ -55,7 +55,7 @@ CHAMPIONS = {
         {"k": 3, "exit_k": 200, "notional_per_position": 16_000.0, "vehicle": "delivery", "long_only": True},
         "champion-cash",
         "signals-cash",
-        neural_weight=0.5,  # promoted 2026-11-28: 50/50 blend beat LightGBM alone on rank IC in all 8 test years
+        blend=True,  # the weight is promoted automatically (live/cash.json on the model repo)
     ),
 }
 
@@ -163,16 +163,31 @@ def blend_signals(sig: pl.DataFrame, nn_scores: pl.DataFrame, w: float) -> pl.Da
     )
 
 
-def add_neural(sig: pl.DataFrame, p: pl.DataFrame, w: float) -> tuple[pl.DataFrame, str]:
-    """The blend when the neural models load and score; LightGBM alone (with a warning) when they do not."""
+def add_neural(sig: pl.DataFrame, p: pl.DataFrame) -> tuple[pl.DataFrame, str]:
+    """The promoted setup: LightGBM alone (weight 0), or the blend when the neural models load and score.
+    Falls back to LightGBM alone, with a warning, when they do not."""
+    from t2.models import promote
+
+    try:
+        live = promote.current()
+    except Exception as exc:
+        print(f"::warning::promotion file unreadable ({type(exc).__name__}); using the default setup", flush=True)
+        live = dict(promote.DEFAULT)
+    if not live["weight"]:
+        print(f"promoted setup: {live['name']} (since {live['promoted']})", flush=True)
+        return sig, "lightgbm"
     try:
         from t2.models import neural
 
         models = neural.load_live()
+        w = float(models[0][1].get("weight", live["weight"]))  # the weight the trained models were made for
+        if w != live["weight"]:
+            print(f"newly promoted {live['name']} is still training; blending at {w:g} meanwhile", flush=True)
         nn_scores = neural.score_live(p, models)
         trained = max(m["data_last_date"] for _, m in models)
-        print(f"neural: {len(models)} seeds trained to {trained}, {nn_scores.height} stocks scored", flush=True)
-        return blend_signals(sig, nn_scores, w).with_columns(pl.lit(trained).alias("nn_data_last_date")), "blend"
+        print(f"neural: {len(models)} seeds trained to {trained}, weight {w:g}, {nn_scores.height} stocks scored")
+        out = blend_signals(sig, nn_scores, w).with_columns(pl.lit(trained).alias("nn_data_last_date"))
+        return out, "neural" if w == 1 else f"blend {w:g}"
     except Exception as exc:  # the blend is an upgrade: never lose the day's signals over it
         print(f"::warning::neural model unavailable ({type(exc).__name__}: {exc}); LightGBM alone", flush=True)
         return sig, "lightgbm"
@@ -204,8 +219,8 @@ def cmd_signals(data: Path, name: str, max_age_days: int) -> None:
     if age > max_age_days:
         raise SystemExit(f"stale data: latest session {session} is {age} days old (max {max_age_days})")
     used = "lightgbm"
-    if ch.neural_weight:
-        sig, used = add_neural(sig, p, ch.neural_weight)
+    if ch.blend:
+        sig, used = add_neural(sig, p)
     sig = sig.join(lots(data, session), on="symbol", how="left").with_columns(
         pl.lit(used).alias("model"),
         pl.lit(meta["data_last_date"]).alias("model_data_last_date"),
