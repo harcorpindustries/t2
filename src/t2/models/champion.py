@@ -94,7 +94,7 @@ def cmd_train(data: Path, name: str) -> None:
     assert isinstance(last, date)
     window = p.filter(pl.col("date") >= date(last.year - ch.recipe.train_years, 1, 1))
     model = train(window, ch.recipe)
-    info = hf_store.api().dataset_info(hf_store.DATASET_REPO)
+    info = hf_store.retry(hf_store.api().dataset_info, hf_store.DATASET_REPO)
     meta = {
         "name": name,
         "trained_on": str(date.today()),
@@ -113,8 +113,11 @@ def cmd_train(data: Path, name: str) -> None:
             d.mkdir(parents=True)
             model.save_model(str(d / "model.txt"))
             (d / "meta.json").write_text(json.dumps(meta, indent=2))
-        HfApi(token=os.environ.get("HF_TOKEN")).upload_folder(
-            repo_id=MODEL_REPO, folder_path=tmp, commit_message=f"{name} champion: trained to {last}"
+        hf_store.retry(
+            HfApi(token=os.environ.get("HF_TOKEN")).upload_folder,
+            repo_id=MODEL_REPO,
+            folder_path=tmp,
+            commit_message=f"{name} champion: trained to {last}",
         )
     print(json.dumps(meta, indent=2))
 
@@ -122,8 +125,8 @@ def cmd_train(data: Path, name: str) -> None:
 def load_champion(name: str = "futures") -> tuple[lgb.Booster, dict]:
     token = os.environ.get("HF_TOKEN")
     prefix = CHAMPIONS[name].prefix
-    mp = hf_hub_download(MODEL_REPO, f"{prefix}/model.txt", token=token)
-    meta = json.loads(Path(hf_hub_download(MODEL_REPO, f"{prefix}/meta.json", token=token)).read_text())
+    mp = hf_store.retry(hf_hub_download, MODEL_REPO, f"{prefix}/model.txt", token=token)
+    meta = json.loads(Path(hf_store.retry(hf_hub_download, MODEL_REPO, f"{prefix}/meta.json", token=token)).read_text())
     return lgb.Booster(model_file=mp), meta
 
 

@@ -76,7 +76,9 @@ def current(book: str = "cash") -> dict:
     from huggingface_hub.errors import EntryNotFoundError
 
     try:
-        p = hf_hub_download(_repo(), live_path(book), token=os.environ.get("HF_TOKEN"))
+        from t2.data import hf_store
+
+        p = hf_store.retry(hf_hub_download, _repo(), live_path(book), token=os.environ.get("HF_TOKEN"))
     except EntryNotFoundError:
         return dict(DEFAULTS[book])
     return json.loads(Path(p).read_text())
@@ -152,8 +154,13 @@ def publish(entry: dict, book: str = "cash") -> None:
             f = Path(tmp) / sub
             f.parent.mkdir(parents=True, exist_ok=True)
             f.write_text(json.dumps(entry, indent=2))
-        HfApi(token=os.environ.get("HF_TOKEN")).upload_folder(
-            repo_id=_repo(), folder_path=tmp, commit_message=f"{book}: promote {entry['name']} (run {entry['run']})"
+        from t2.data import hf_store
+
+        hf_store.retry(
+            HfApi(token=os.environ.get("HF_TOKEN")).upload_folder,
+            repo_id=_repo(),
+            folder_path=tmp,
+            commit_message=f"{book}: promote {entry['name']} (run {entry['run']})",
         )
 
 

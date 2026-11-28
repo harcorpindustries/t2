@@ -441,8 +441,13 @@ def cmd_live(a: argparse.Namespace) -> None:
     if a.publish:
         from huggingface_hub import HfApi
 
-        HfApi(token=os.environ.get("HF_TOKEN")).upload_folder(
-            repo_id=MODEL_REPO, folder_path=str(out), commit_message=f"{prefix} seed {a.seed}: trained to {last}"
+        from t2.data import hf_store
+
+        hf_store.retry(
+            HfApi(token=os.environ.get("HF_TOKEN")).upload_folder,
+            repo_id=MODEL_REPO,
+            folder_path=str(out),
+            commit_message=f"{prefix} seed {a.seed}: trained to {last}",
         )
 
 
@@ -452,10 +457,11 @@ def load_live(folder: Path | None = None, book: str = "cash") -> list[tuple[T2Ne
     if folder is None:
         from huggingface_hub import snapshot_download
 
+        from t2.data import hf_store
         from t2.models.champion import MODEL_REPO
 
-        folder = Path(snapshot_download(MODEL_REPO, allow_patterns=[f"{prefix}/*/*"],
-                                        token=os.environ.get("HF_TOKEN")))  # fmt: skip
+        folder = Path(hf_store.retry(snapshot_download, MODEL_REPO, allow_patterns=[f"{prefix}/*/*"],
+                                     token=os.environ.get("HF_TOKEN")))  # fmt: skip
     metas = [(f, json.loads(f.read_text())) for f in sorted((folder / prefix).glob("seed=*/live.json"))]
     if not metas:
         raise FileNotFoundError(f"no {prefix} models found")
@@ -673,7 +679,10 @@ def cmd_compare(a: argparse.Namespace) -> None:
 
         repo = os.environ.get("HF_MODEL_REPO", "harcorp/t2-models")
         suffix = "" if a.book == "cash" else f"-{a.book}"
-        HfApi(token=os.environ.get("HF_TOKEN")).upload_file(
+        from t2.data import hf_store
+
+        hf_store.retry(
+            HfApi(token=os.environ.get("HF_TOKEN")).upload_file,
             path_or_fileobj=str(out / "summary.json"),
             path_in_repo=f"experiments/neural/{res['finished']}-{res['run']}{suffix}.json",
             repo_id=repo,
