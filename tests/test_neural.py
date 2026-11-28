@@ -102,7 +102,7 @@ def test_live_models_load_and_score_the_latest_day(tmp_path):
     med, sc = seqdata.scale(cube, days["train"])
     for seed in (0, 1):
         c = neural.NNConfig(d_model=16, layers=1, lookback=8, steps=4, eval_every=2, warmup=2, batch_stocks=60,
-                            seed=seed)  # fmt: skip
+                            news_dims=0, seed=seed)  # fmt: skip
         model, _, _ = neural.train_fold(cube, days, c)
         d = tmp_path / neural.LIVE_PREFIX / f"seed={seed}"
         d.mkdir(parents=True)
