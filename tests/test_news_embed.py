@@ -48,3 +48,12 @@ def test_vectors_averaged_per_session_and_stock():
     n, v = rows[(s1, "TCS")]
     assert n == 2 and np.allclose(v, np.array([1, 1, 0]) / np.sqrt(2))
     assert np.allclose(rows[(s1, "INFY")][1], [0, 1, 0]) and np.allclose(rows[(s2, "TCS")][1], [0, 0, 1])
+
+
+def test_incremental_embeds_only_new_articles():
+    from t2.news.embed import new_only
+
+    arts = pl.DataFrame({"gkg_id": ["1", "2", "3"], "title": ["a" * 20, "b" * 20, "c" * 20]})
+    done = pl.DataFrame({"gkg_id": ["1", "3"]})
+    assert new_only(arts, done)["gkg_id"].to_list() == ["2"]
+    assert new_only(arts, pl.DataFrame())["gkg_id"].to_list() == ["1", "2", "3"]

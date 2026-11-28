@@ -152,16 +152,28 @@ def pca_fit(x: np.ndarray, k: int, max_rows: int = 200_000, seed: int = 0) -> tu
     return mean.astype(np.float32), comp.astype(np.float32)
 
 
-def news_columns(keys: pl.DataFrame, vecs: np.ndarray, fit_before: date, k: int) -> tuple[pl.DataFrame, list[str]]:
-    """Headline vectors per (date, symbol) compressed to k numbers, with the compression fitted only on rows
-    dated before `fit_before` (the fold's training period: no peeking at the test years)."""
-    names = [f"news_e{i}" for i in range(k)]
+def news_fit(keys: pl.DataFrame, vecs: np.ndarray, fit_before: date, k: int) -> tuple[np.ndarray, np.ndarray]:
+    """(mean, components) compressing headline vectors to k numbers, fitted only on rows dated before
+    `fit_before` (the fold's training period: no peeking at the test years)."""
     fit = (keys["date"] < fit_before).to_numpy()
     if fit.sum() < k * 10:
         raise ValueError(f"only {int(fit.sum())} news rows before {fit_before}: too few to fit {k} components")
-    mean, comp = pca_fit(vecs[fit], k)
-    z = (vecs - mean) @ comp.T
+    return pca_fit(vecs[fit], k)
+
+
+def news_project(
+    keys: pl.DataFrame, vecs: np.ndarray, mean: np.ndarray, comp: np.ndarray
+) -> tuple[pl.DataFrame, list[str]]:
+    """(date, symbol, news_e0..k-1) with a fitted compression; also used to score new days with a saved one."""
+    names = [f"news_e{i}" for i in range(len(comp))]
+    z = (vecs - mean) @ comp.T if len(vecs) else np.zeros((0, len(comp)), dtype=np.float32)
     cols = keys.select("date", "symbol").with_columns(
         [pl.Series(n, z[:, i].astype(np.float32)) for i, n in enumerate(names)]
     )
     return cols, names
+
+
+def news_columns(keys: pl.DataFrame, vecs: np.ndarray, fit_before: date, k: int) -> tuple[pl.DataFrame, list[str]]:
+    """Headline vectors per (date, symbol) compressed to k numbers, the compression fitted before `fit_before`."""
+    mean, comp = news_fit(keys, vecs, fit_before, k)
+    return news_project(keys, vecs, mean, comp)

@@ -3,9 +3,8 @@
 After every full neural comparison (neural workflow) the candidates of that run are:
   LightGBM alone (weight 0), the neural model alone (weight 1) and the rank blends (weights 0.5, 0.25).
 Rule (the top-3 cash-book return is too noisy to rank models, so it is not used):
-  1. eligible: tested on at least the live setup's years, uses no headline vectors (they are not embedded daily
-     yet, so a live model could not see them), and its worst cash-book drop is no deeper than LightGBM's in the
-     same run
+  1. eligible: tested on at least the live setup's years, and its worst book drop is no deeper than LightGBM's
+     in the same run (headline-vector models too: headlines are embedded every evening before the signals)
   2. best: the eligible candidate with the highest walk-forward rank IC
   3. promoted when its IC beats the live setup's by more than MARGIN and it is a different setup; after a change
      of the stock universe (t2.features.eod.UNIVERSE) the live setup's numbers no longer compare, so the first
@@ -125,8 +124,6 @@ def pick(res: dict, live: dict, margin: float = MARGIN) -> tuple[dict | None, li
     for c in cands:
         if not set(live["years"]) <= set(c["years"]):
             why.append(f"{c['name']}: tested on {len(c['years'])} years, the live setup on {len(live['years'])}")
-        elif c["weight"] and c["config"].get("news_dims", 0):
-            why.append(f"{c['name']}: needs headline vectors, which are not embedded daily yet")
         elif c["max_drawdown"] < lgb_dd - 1e-9:
             why.append(f"{c['name']}: worst drop {c['max_drawdown']:.1%} is deeper than LightGBM's {lgb_dd:.1%}")
         else:

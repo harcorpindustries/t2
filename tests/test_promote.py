@@ -42,10 +42,10 @@ def test_small_gain_or_same_setup_keeps_the_live_one():
     assert promote.pick(_res(b5=(0.12, -0.5)), first)[0] is None  # same setup again: nothing to do
 
 
-def test_short_runs_and_headline_models_are_not_eligible():
+def test_short_runs_are_not_eligible_and_headline_models_are():
     assert promote.pick(_res(years=[2026]), LGB_LIVE)[0] is None
     best, _ = promote.pick(_res(news=32), LGB_LIVE)
-    assert best is None  # every neural candidate needs headline vectors; LightGBM is already live
+    assert best is not None and best["config"]["news_dims"] == 32
 
 
 def test_lightgbm_can_win_back():

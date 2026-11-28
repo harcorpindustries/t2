@@ -27,3 +27,16 @@ jobs:
           prev=$(date -u -d "$(date -u +%Y-%m-01) -1 day" +%Y-%m)
           uv run python -m t2.news.gdelt backfill --month "$prev"
           uv run python -m t2.news.gdelt backfill --month "$(date -u +%Y-%m)"
+      - name: CPU-only torch and the sentence encoder
+        run: |
+          uv pip install torch --index-url https://download.pytorch.org/whl/cpu
+          uv pip install sentence-transformers
+      - name: Embed the new headlines (and last year's, in January)
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          years="$(date -u +%Y)"
+          [ "$(date -u +%m)" = "01" ] && years="$(( $(date -u +%Y) - 1 )) $years"
+          for y in $years; do
+            uv run --no-sync python -m t2.news.embed --year "$y" --incremental --out reports/news_emb --publish
+          done

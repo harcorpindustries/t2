@@ -174,7 +174,9 @@ def blend_signals(sig: pl.DataFrame, nn_scores: pl.DataFrame, w: float) -> pl.Da
     )
 
 
-def add_neural(sig: pl.DataFrame, p: pl.DataFrame, book: str = "cash") -> tuple[pl.DataFrame, str]:
+def add_neural(
+    sig: pl.DataFrame, p: pl.DataFrame, book: str = "cash", data: Path | None = None
+) -> tuple[pl.DataFrame, str]:
     """The promoted setup: LightGBM alone (weight 0), or the blend when the neural models load and score.
     Falls back to LightGBM alone, with a warning, when they do not."""
     from t2.models import promote
@@ -194,7 +196,7 @@ def add_neural(sig: pl.DataFrame, p: pl.DataFrame, book: str = "cash") -> tuple[
         w = float(models[0][1].get("weight", live["weight"]))  # the weight the trained models were made for
         if w != live["weight"]:
             print(f"newly promoted {live['name']} is still training; blending at {w:g} meanwhile", flush=True)
-        nn_scores = neural.score_live(p, models)
+        nn_scores = neural.score_live(p, models, data)
         trained = max(m["data_last_date"] for _, m in models)
         print(f"neural: {len(models)} seeds trained to {trained}, weight {w:g}, {nn_scores.height} stocks scored")
         out = blend_signals(sig, nn_scores, w).with_columns(pl.lit(trained).alias("nn_data_last_date"))
@@ -231,7 +233,7 @@ def cmd_signals(data: Path, name: str, max_age_days: int) -> None:
         raise SystemExit(f"stale data: latest session {session} is {age} days old (max {max_age_days})")
     used = "lightgbm"
     if ch.blend:
-        sig, used = add_neural(sig, full, name)
+        sig, used = add_neural(sig, full, name, data)
     sig = sig.join(lots(data, session), on="symbol", how="left").with_columns(
         pl.lit(used).alias("model"),
         pl.lit(meta["data_last_date"]).alias("model_data_last_date"),

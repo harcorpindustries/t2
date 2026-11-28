@@ -18,8 +18,39 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  score:
+  # Today's headlines up to now (GDELT publishes every 15 minutes): the news features and, for models that use
+  # them, headline vectors then match what the models were trained with (news up to the session's close).
+  news:
     if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    concurrency:
+      group: gdelt-daily  # one writer of the news tables at a time
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: uv sync --frozen
+      - name: Collect this month's missing news files
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: uv run python -m t2.news.gdelt backfill --month "$(date -u +%Y-%m)"
+      - name: CPU-only torch and the sentence encoder
+        run: |
+          uv pip install torch --index-url https://download.pytorch.org/whl/cpu
+          uv pip install sentence-transformers
+      - name: Embed the new headlines
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: >
+          uv run --no-sync python -m t2.news.embed --year "$(date -u +%Y)" --incremental
+          --out reports/news_emb --publish
+
+  score:
+    needs: news
+    # the signals go out even when the news step fails (they then use the news collected so far)
+    if: >
+      always() && (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success')
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false

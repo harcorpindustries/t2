@@ -300,13 +300,22 @@ def load_ckpt(folder: Path) -> dict | None:
     return ck
 
 
-def load_news_vectors(root: Path, sessions: list, offline: bool) -> tuple[pl.DataFrame, np.ndarray]:
+def load_news_vectors(
+    root: Path, sessions: list, offline: bool, years: list[int] | None = None
+) -> tuple[pl.DataFrame, np.ndarray]:
+    """Mean headline vector per (session, stock); `years` limits the download (daily scoring needs ~2 years)."""
+    from t2.data import hf_store
     from t2.features import extra
     from t2.news import embed
 
     if not offline:
-        embed.fetch(root, table="news_emb")
-    files = sorted((root / "news_emb").glob("*.parquet"))
+        if years is None:
+            embed.fetch(root, table="news_emb")
+        else:
+            for y in years:
+                hf_store.download(f"news_emb/year={y}.parquet", root)
+    pick = years and {f"year={y}.parquet" for y in years}
+    files = sorted(f for f in (root / "news_emb").glob("*.parquet") if not pick or f.name in pick)
     if not files:
         raise SystemExit("news_emb is not on the dataset yet: run the news-embed workflow first")
     df = pl.concat([pl.read_parquet(f) for f in files])
@@ -399,13 +408,20 @@ def cmd_live(a: argparse.Namespace) -> None:
     torch.set_num_threads(os.cpu_count() or 4)
     over = {"seed": a.seed} | ({"steps": a.steps} if a.steps else {})
     c = NNConfig(**(asdict(LIVE) | {k: v for k, v in live["config"].items() if k in promote.NN_KEYS} | over))
-    if c.news_dims:
-        raise SystemExit("the promoted setup uses headline vectors, which are not embedded daily yet")
     t0 = time.time()
     panel, _ = load_panels(RECIPE, Path(a.data), a.offline)
     feats = features(RECIPE)
     last = panel["date"].max()
     assert isinstance(last, date)
+    news: dict = {}
+    if c.news_dims:  # the compression is fitted on every headline so far, saved with the model
+        sessions = panel.select(pl.col("date").unique().sort())["date"].to_list()
+        keys, vecs = load_news_vectors(Path(a.data), sessions, a.offline)
+        mean, comp = seqdata.news_fit(keys, vecs, last + timedelta(days=1), c.news_dims)
+        cols, names = seqdata.news_project(keys, vecs, mean, comp)
+        panel = panel.join(cols, on=["date", "symbol"], how="left")
+        feats = feats + names
+        news = {"news_mean": mean.tolist(), "news_comp": comp.tolist()}
     train_start = date(last.year - RECIPE.train_years, 1, 1)
     cube = live_cube(panel, feats, train_start - timedelta(days=c.lookback * 2), last)
     days = seqdata.split_live(cube, train_start, RECIPE.embargo_days, c.valid_days)
@@ -430,7 +446,7 @@ def cmd_live(a: argparse.Namespace) -> None:
         "steps_done": info["steps_done"],
         "params": info["params"],
         "code_commit": git_sha(),
-    }
+    } | news
     out = Path(a.out)
     for sub in (f"{prefix}/seed={a.seed}", f"history/{prefix}/{last}/seed={a.seed}"):
         d = out / sub
@@ -482,14 +498,27 @@ def load_live(folder: Path | None = None, book: str = "cash") -> list[tuple[T2Ne
     return out
 
 
-def score_live(panel: pl.DataFrame, models: list[tuple[T2Net, dict]]) -> pl.DataFrame:
-    """(symbol, score) for the panel's latest session: each seed's daily percentile rank, averaged."""
+def score_live(panel: pl.DataFrame, models: list[tuple[T2Net, dict]], data: Path | None = None) -> pl.DataFrame:
+    """(symbol, score) for the panel's latest session: each seed's daily percentile rank, averaged.
+    Models with headline inputs need the recent headline vectors (downloaded into `data`)."""
     last = panel["date"].max()
     assert isinstance(last, date)
+    news = None
     runs = []
     for model, meta in models:
         c = NNConfig(**meta["config"])
-        cube = live_cube(panel, meta["features"], last - timedelta(days=c.lookback * 2), last)
+        start = last - timedelta(days=c.lookback * 2)
+        p = panel
+        if c.news_dims:
+            if news is None:
+                sessions = panel.select(pl.col("date").unique().sort())["date"].to_list()
+                root = data or Path("data/hf")
+                news = load_news_vectors(root, sessions, False, sorted({start.year, last.year}))
+            cols, _ = seqdata.news_project(
+                *news, np.asarray(meta["news_mean"], np.float32), np.asarray(meta["news_comp"], np.float32)
+            )
+            p = panel.join(cols, on=["date", "symbol"], how="left")
+        cube = live_cube(p, meta["features"], start, last)
         seqdata.apply_scale(cube, np.asarray(meta["median"], np.float32), np.asarray(meta["scale"], np.float32))
         idx, s = predict_day(model, cube, len(cube.dates) - 1, c.lookback)
         runs.append((meta["seed"], pl.DataFrame({"date": [last] * len(idx), "symbol": [cube.symbols[i] for i in idx],
