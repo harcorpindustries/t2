@@ -16,6 +16,7 @@ import json
 import os
 import sqlite3
 import tempfile
+import time as time_mod
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
@@ -354,6 +355,18 @@ def export(con: sqlite3.Connection) -> None:
     con.commit()
 
 
+def quote_once(call: Callable[[], object], tries: int = 3, wait: float = 1.0) -> object:
+    """One quote call; Breeze sometimes answers with an empty body, so retry, then give up (None = no price)."""
+    for i in range(tries):
+        try:
+            return call()
+        except Exception as exc:  # the client wraps every failure in a bare Exception
+            print(f"quote failed ({i + 1}/{tries}): {exc}"[:200])
+            if i + 1 < tries:
+                time_mod.sleep(wait * (i + 1))
+    return None
+
+
 def breeze_quotes() -> Quotes:
     """Live cash quotes from Breeze (REST, one call per symbol)."""
     from breeze_connect import BreezeConnect
@@ -373,7 +386,7 @@ def breeze_quotes() -> Quotes:
         for s in symbols:
             if s not in code:
                 continue
-            r = breeze.get_quotes(stock_code=code[s], exchange_code="NSE", product_type="cash")
+            r = quote_once(lambda s=s: breeze.get_quotes(stock_code=code[s], exchange_code="NSE", product_type="cash"))
             rows = r.get("Success") if isinstance(r, dict) else None
             if not rows:
                 continue

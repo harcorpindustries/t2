@@ -183,3 +183,24 @@ def test_alert_summaries():
     assert "2 filled" in alerts.open_summary({"filled": 2, "blocked": 0, "charges": 40.0, "signal_date": "x"})
     assert "day -Rs 300" in alerts.close_summary({"equity": 49700.0, "positions": 3}, 50000.0)
     assert alerts.send("x") is False  # not configured: never raises, never sends
+
+
+def test_quote_once_retries_then_gives_up(monkeypatch):
+    from t2.trader import paper_live
+
+    monkeypatch.setattr(paper_live.time_mod, "sleep", lambda _s: None)
+    calls = []
+
+    def flaky():
+        calls.append(1)
+        if len(calls) < 2:
+            raise Exception("Error in get_quotes(): Expecting value: line 1 column 1 (char 0)")
+        return {"Success": [{"ltp": 1.0}]}
+
+    assert paper_live.quote_once(flaky) == {"Success": [{"ltp": 1.0}]}
+    assert len(calls) == 2
+
+    def broken():
+        raise Exception("empty body")
+
+    assert paper_live.quote_once(broken, tries=3) is None
