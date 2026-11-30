@@ -407,14 +407,14 @@ def breeze_quotes() -> Quotes:
     from breeze_connect import BreezeConnect
 
     from t2.brokers.breeze_check import load_env
-    from t2.brokers.breeze_master import fno_universe, load_master
+    from t2.brokers.breeze_master import cash_codes, load_master
 
     load_env()
     breeze = BreezeConnect(api_key=os.environ["BREEZE_API_KEY"])
     breeze.generate_session(
         api_secret=os.environ["BREEZE_API_SECRET"], session_token=os.environ["BREEZE_SESSION_TOKEN"]
     )
-    code = {i.nse_symbol: i.breeze_code for i in fno_universe(load_master()) if i.kind == "stock"}
+    code = cash_codes(load_master())  # the cash book buys any liquid stock, not only F&O ones
 
     def get(symbols: list[str]) -> dict[str, tuple[float, datetime]]:
         out = {}

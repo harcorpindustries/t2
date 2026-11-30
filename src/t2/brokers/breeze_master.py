@@ -31,6 +31,16 @@ def load_master(content: bytes | None = None) -> zipfile.ZipFile:
     return zipfile.ZipFile(io.BytesIO(content))
 
 
+def cash_codes(z: zipfile.ZipFile) -> dict[str, str]:
+    """NSE symbol -> Breeze code for every cash-segment stock (EQ and BE series), F&O or not."""
+    rows = [r for r in _rows(z, "NSEScripMaster.txt") if r.get("Series") in ("EQ", "BE")]
+    rows.sort(key=lambda r: r.get("Series") != "EQ")  # EQ wins when a symbol has both
+    out: dict[str, str] = {}
+    for r in rows:
+        out.setdefault(r["ExchangeCode"], r["ShortName"])
+    return out
+
+
 def fno_universe(z: zipfile.ZipFile) -> list[Instrument]:
     """Every index and stock with NSE futures, keyed by its cash-segment Breeze code."""
     cash = {r["ShortName"]: r for r in _rows(z, "NSEScripMaster.txt") if r.get("Series") == "EQ"}
