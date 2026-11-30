@@ -96,6 +96,41 @@ def cash(con: sqlite3.Connection, cfg: BookConfig) -> float:
     return float(row[0])
 
 
+FIRST_CAPITAL = 50_000.0  # what the account was funded with before top-ups were tracked
+
+
+def fund(con: sqlite3.Connection, cfg: BookConfig, now: datetime) -> float:
+    """Match the account to the configured capital: a change of `capital` is a deposit (or withdrawal).
+
+    The difference goes into cash and into every recorded day's cash and equity, as if the money had been there from
+    the start: rupee P&L is unchanged, and returns are measured on the new capital. Idempotent; returns the amount.
+    """
+    row = con.execute("select v from account where k='funded'").fetchone()
+    if row is None:
+        had_cash = con.execute("select v from account where k='cash'").fetchone() is not None
+        funded = FIRST_CAPITAL if had_cash else cfg.capital
+        con.execute("insert into account values ('funded', ?)", (funded,))
+    else:
+        funded = float(row[0])
+    add = cfg.capital - funded
+    if abs(add) < 0.5:
+        con.commit()
+        return 0.0
+    set_cash(con, cash(con, cfg) + add)
+    con.execute("update days set cash = cash + ?, equity = equity + ?, exported = 0", (add, add))
+    con.execute("insert or replace into account values ('funded', ?)", (cfg.capital,))
+    con.execute(
+        "insert into events values (?,?,?)",
+        (
+            now.isoformat(),
+            "deposit" if add > 0 else "withdrawal",
+            f"{abs(add):,.0f}: capital {funded:,.0f} -> {cfg.capital:,.0f}",
+        ),
+    )
+    con.commit()
+    return add
+
+
 def set_cash(con: sqlite3.Connection, v: float) -> None:
     con.execute("insert or replace into account values ('cash', ?)", (v,))
 
@@ -411,6 +446,8 @@ def main(argv: list[str] | None = None) -> int:
     cfg = BookConfig.load()
     con = connect()
     now = datetime.now(IST).replace(tzinfo=None)
+    if add := fund(con, cfg, now):
+        print(f"capital changed by {add:,.0f} to {cfg.capital:,.0f}")
     if a.cmd == "export":
         export(con)
         return 0

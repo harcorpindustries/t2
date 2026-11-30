@@ -101,8 +101,8 @@ def test_holiday_and_stale_signals_skip(tmp_path, monkeypatch):
 
 
 def test_config_file_loads():
-    c = BookConfig.load()  # the Rs 50,000 paper account: long-only cash book following the cash champion
-    assert c.capital == 50_000 and c.vehicle == "delivery" and c.long_only and c.signals == "signals-cash"
+    c = BookConfig.load()  # the Rs 2.5 lakh paper account: long-only cash book following the cash champion
+    assert c.capital == 250_000 and c.vehicle == "delivery" and c.long_only and c.signals == "signals-cash"
     assert c.risk.allow_kinds == ("eq",) and c.risk.allow_products == ("delivery",)
     assert c.k * c.notional_per_position <= c.capital
 
@@ -204,3 +204,27 @@ def test_quote_once_retries_then_gives_up(monkeypatch):
         raise Exception("empty body")
 
     assert paper_live.quote_once(broken, tries=3) is None
+
+
+def test_fund_tops_up_cash_and_history_once(tmp_path):
+    from dataclasses import replace
+
+    from t2.trader.paper_live import connect, fund
+
+    con = connect(tmp_path / "paper.db")
+    con.execute("insert into account values ('cash', 30000)")  # an old account, funded with FIRST_CAPITAL
+    con.execute("insert into days (day, cash, equity) values ('2026-11-27', 30000, 49500)")
+    big = replace(delivery_cfg(), capital=250_000)
+    assert fund(con, big, NOW) == 200_000
+    assert con.execute("select v from account where k='cash'").fetchone()[0] == 230_000
+    assert con.execute("select cash, equity from days").fetchone() == (230_000, 249_500)
+    assert con.execute("select kind from events").fetchone()[0] == "deposit"
+    assert fund(con, big, NOW) == 0  # idempotent
+
+
+def test_fund_new_account_needs_no_deposit(tmp_path):
+    from t2.trader.paper_live import connect, fund
+
+    con = connect(tmp_path / "paper.db")
+    assert fund(con, delivery_cfg(), NOW) == 0
+    assert con.execute("select v from account where k='funded'").fetchone()[0] == 50_000
