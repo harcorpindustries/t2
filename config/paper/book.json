@@ -1,8 +1,8 @@
 {
   "capital": 250000,
-  "k": 3,
+  "k": 5,
   "exit_k": 200,
-  "notional_per_position": 80000,
+  "notional_per_position": 48000,
   "slippage_bps": 5,
   "roll_days": 0,
   "vehicle": "delivery",
@@ -10,9 +10,9 @@
   "signals": "signals-cash",
   "risk": {
     "capital": 275000,
-    "max_order_value": 100000,
+    "max_order_value": 60000,
     "max_position_value": 100000,
-    "max_open_positions": 4,
+    "max_open_positions": 6,
     "max_daily_loss": 25000,
     "max_orders_per_sec": 2,
     "max_orders_per_day": 20,
