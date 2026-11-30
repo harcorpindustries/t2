@@ -8,7 +8,7 @@ features + F&O positioning + news flow, LightGBM, trained on the latest 6 years.
 
 Two books share the code:
   futures  F&O stocks, long/short stock futures (needs a large account)
-  cash     all liquid stocks, long-only cash delivery, few positions (small accounts, e.g. Rs 50,000)
+  cash     all liquid stocks, long-only cash delivery, few positions (small accounts, e.g. Rs 2.5 lakh)
 """
 
 from __future__ import annotations
