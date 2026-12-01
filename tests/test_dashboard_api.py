@@ -303,3 +303,20 @@ def test_change_password(client, tmp_path, monkeypatch):
 def test_importance_maps_column_numbers_to_feature_names():
     text = "tree\n\nfeature_importances:\nColumn_1=7\nColumn_0=3\n\nparameters:\n"
     assert api.importance(text, ["lr", "r5"]) == [{"feature": "r5", "splits": 7}, {"feature": "lr", "splits": 3}]
+
+
+def test_vs_backtest_ranks_the_paper_book_among_backtest_stretches():
+    from t2.dashboard import insights as ins
+
+    bt = [0.001] * 50 + [-0.001] * 50  # 2-day stretches: +0.2% (49), 0 (1), -0.2% (49)
+    days = [
+        {"day": "2026-12-01", "equity": 100_100.0, "gross": 50_000.0},  # +0.2% on 50k invested
+        {"day": "2026-12-02", "equity": 100_100.0, "gross": 50_000.0},  # flat
+    ]
+    v = ins.vs_backtest(days, 100_000.0, bt)
+    assert v is not None and v["days"] == 2
+    assert v["paper"] == 0.002
+    assert v["percentile"] == 100 * 50 / 99  # above every losing and the flat stretch, tied with the winners
+    assert v["p5"] < 0 < v["p95"]
+    assert ins.vs_backtest([], 100_000.0, bt) is None
+    assert ins.vs_backtest(days, 100_000.0, bt[:10]) is None

@@ -182,6 +182,13 @@ export type Book = {
   drawdown: { day: string; dd: number }[];
   events: Event[];
   kill: Kill;
+  vs_backtest: VsBacktest | null;
+};
+
+/** The paper book's first N days against every N-day stretch of the live setup's backtest (returns on money invested). */
+export type VsBacktest = {
+  days: number; paper: number; percentile: number; p5: number; p50: number; p95: number;
+  paper_hit: number; backtest_hit: number; backtest_daily: number;
 };
 
 export type BreezeStatus = { has_session: boolean; saved_at: string | null; valid_today: boolean };

@@ -2,7 +2,7 @@
 
 import { CheckCircle2, Circle, Clock, XCircle } from "lucide-react";
 import type { ReactNode } from "react";
-import { type Book, type BreezeStatus, compactRupees, pct, rupees, signedRupees, useApi, when } from "@/lib/api";
+import { type Book, type BreezeStatus, type VsBacktest, compactRupees, pct, rupees, signedRupees, useApi, when } from "@/lib/api";
 import { Card, ErrorNote, PageTitle, Tile, tone } from "@/components/ui";
 import { type BenchPoint, DrawdownChart, EquityVsBench, Sparkline } from "@/components/charts";
 import { KillSwitch } from "@/components/kill-switch";
@@ -51,6 +51,20 @@ function Check({ ok, label, detail }: { ok: boolean | null; label: string; detai
   );
 }
 
+/** Is live trading behaving like the backtest? The paper book's return so far, ranked among every stretch of the
+ *  same length in the live setup's walk-forward backtest. */
+function VsBacktestTile({ v, loading }: { v: VsBacktest | null; loading: boolean }) {
+  if (!v) return <Tile label="vs backtest" value="–" loading={loading} note="after the first session" />;
+  const p = Math.round(v.percentile);
+  const outside = v.percentile < 5 || v.percentile > 95;
+  const nth = p % 10 === 1 && p !== 11 ? "st" : p % 10 === 2 && p !== 12 ? "nd" : p % 10 === 3 && p !== 13 ? "rd" : "th";
+  return (
+    <Tile label={`vs backtest · ${v.days} day${v.days === 1 ? "" : "s"}`} value={`${p}${nth} pct`}
+      tone={outside ? (v.percentile < 5 ? "neg" : "pos") : undefined} loading={loading}
+      note={`${pct(v.paper)} invested · usual ${pct(v.p5)} to ${pct(v.p95)}`} />
+  );
+}
+
 export default function Overview() {
   const { data, error, reload } = useApi<Book>("/api/book");
   const { data: bench } = useApi<{ points: BenchPoint[] }>("/api/benchmark", 600_000);
@@ -88,7 +102,7 @@ export default function Overview() {
         Overview
       </PageTitle>
       <ErrorNote error={error} onRetry={reload} />
-      <div className="mb-5 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4 2xl:grid-cols-7">
+      <div className="mb-5 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4 2xl:grid-cols-8">
         <Tile label="Equity" value={compactRupees(data?.equity ?? data?.capital)} loading={loading}
           note={data?.capital ? `started ${compactRupees(data.capital)}` : undefined}>
           {eqSeries.length > 2 ? <Sparkline values={eqSeries} /> : null}
@@ -105,6 +119,7 @@ export default function Overview() {
           note={data?.cash != null && data.equity ? `${pct(data.cash / data.equity, 0, false)} of equity` : undefined} />
         <Tile label="Charges paid" value={rupees(data?.stats?.charges)} loading={loading}
           note={data?.stats?.cost_drag != null ? `${pct(data.stats.cost_drag, 2, false)} of capital` : undefined} />
+        <VsBacktestTile v={data?.vs_backtest ?? null} loading={loading} />
       </div>
 
       <div className="grid gap-5 xl:grid-cols-3">
