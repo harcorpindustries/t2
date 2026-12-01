@@ -38,6 +38,8 @@ class HoldConfig:
     min_hold_names: int = 40  # skip days with fewer ranked names than this
     long_only: bool = False  # small accounts: no shorts
     vehicle: str = "fut"  # "fut" (stock futures, carry) or "delivery" (cash stock, fully paid)
+    stop: float = 0.0  # sell a position once it is down this much since entry (0 = no stop), at the next open
+    cooldown: int = 20  # sessions a stopped stock may not be bought again
 
 
 def side_cost(price: float, side: Side, d: date, cfg: HoldConfig) -> float:
@@ -83,6 +85,8 @@ def run_book(df: pl.DataFrame, cfg: HoldConfig) -> pl.DataFrame:
     nothing; the money sits in cash, earning nothing."""
     longs: set[str] = set()
     shorts: set[str] = set()
+    since: dict[str, float] = {}  # log return of each held position since entry, through the last close
+    banned: dict[str, int] = {}  # stopped stock -> sessions left before it may be bought again
     rows = []
     for (d,), day in sorted(df.partition_by("date", as_dict=True).items(), key=lambda kv: kv[0][0]):
         day = day.filter(pl.col("y1").is_not_null()).sort("score", descending=True)
@@ -91,7 +95,19 @@ def run_book(df: pl.DataFrame, cfg: HoldConfig) -> pl.DataFrame:
         syms = day["symbol"].to_list()
         info = {r["symbol"]: r for r in day.iter_rows(named=True)}
 
-        keep_l, keep_s, new_l, new_s = rebalance(longs, shorts, syms, cfg.k, cfg.exit_k)
+        stopped = set()
+        if cfg.stop:
+            lim = math.log(1 - cfg.stop)
+            stopped = {s for s in longs if since.get(s, 0.0) <= lim} | {s for s in shorts if -since.get(s, 0.0) <= lim}
+            banned |= {s: cfg.cooldown for s in stopped}
+        eligible = [s for s in syms if s not in banned or s in longs | shorts]
+        keep_l, keep_s, new_l, new_s = rebalance(longs, shorts, eligible, cfg.k, cfg.exit_k)
+        if stopped:
+            keep_l, keep_s = keep_l - stopped, keep_s - stopped
+            free = [s for s in eligible if s not in keep_l | keep_s and s not in stopped]
+            new_l = free[: cfg.k - len(keep_l)]
+            new_s = [s for s in reversed(free) if s not in new_l][: cfg.k - len(keep_s)]
+        banned = {s: n - 1 for s, n in banned.items() if n > 1}
         if "on" in day.columns and not day["on"][0]:
             keep_l, keep_s, new_l, new_s = set(), set(), [], []
         if cfg.long_only:
@@ -127,6 +143,14 @@ def run_book(df: pl.DataFrame, cfg: HoldConfig) -> pl.DataFrame:
             }
         )
         longs, shorts = keep_l | set(new_l), keep_s | set(new_s)
+
+        def lr(s: str, col: str, info: dict = info) -> float:
+            v = info[s][col] if s in info else None
+            return float(v) if v is not None else 0.0
+
+        since = {s: since.get(s, 0.0) + lr(s, "next_lr") for s in keep_l | keep_s} | {
+            s: lr(s, "y1") for s in [*new_l, *new_s]
+        }
     return pl.DataFrame(rows)
 
 
