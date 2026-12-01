@@ -3,6 +3,7 @@ from datetime import date, datetime
 import polars as pl
 import pytest
 
+from t2.brokers.base import Side
 from t2.trader import paper_live as pl_live
 from t2.trader.paper_live import BookConfig, connect, plan, positions, run_close, run_open
 from t2.trader.risk import Limits
@@ -228,3 +229,23 @@ def test_fund_new_account_needs_no_deposit(tmp_path):
     con = connect(tmp_path / "paper.db")
     assert fund(con, delivery_cfg(), NOW) == 0
     assert con.execute("select v from account where k='funded'").fetchone()[0] == 50_000
+
+
+def test_fill_price_crosses_the_spread():
+    from t2.trader.paper_live import fill_price
+
+    q = (100.0, NOW, 99.9, 100.2)
+    assert fill_price(q, Side.BUY, 5) == round(100.2 * 1.0005, 2)
+    assert fill_price(q, Side.SELL, 5) == round(99.9 * 0.9995, 2)
+    assert fill_price((100.0, NOW), Side.BUY, 0) == 100.0  # no book: last price
+    assert fill_price((100.0, NOW, 0.0, 130.0), Side.BUY, 0) == 100.0  # far-off ask ignored
+    assert fill_price((100.0, NOW, None, None), Side.SELL, 0) == 100.0
+
+
+def test_fills_record_the_last_price(tmp_path, monkeypatch):
+    monkeypatch.setattr(pl_live, "DATA", tmp_path)
+    con = pl_live.connect(tmp_path / "paper.db")
+    con.execute("alter table trades drop column ref_price")  # an old database
+    con.close()
+    con = pl_live.connect(tmp_path / "paper.db")
+    assert "ref_price" in {r[1] for r in con.execute("pragma table_info(trades)")}
