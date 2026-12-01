@@ -56,3 +56,26 @@ def test_long_only_delivery_book_has_no_shorts_and_costs_more():
     assert s["trades_per_day"] < fut["trades_per_day"]  # one side only
     assert s["cost_bps"] > fut["cost_bps"]  # delivery STT both sides + flat brokerage on a small ticket
     assert "bench_annual" in s
+
+
+def test_market_trend_uses_only_past_returns():
+    from t2.backtest.holding import market_trend
+
+    days = [date(2024, 1, 1) + timedelta(days=i) for i in range(30)]
+    up = [0.01] * 20 + [-0.05] * 10  # rally, then a slide
+    panel = pl.DataFrame({"date": days, "symbol": ["A"] * 30, "next_lr": up})
+    on = market_trend(panel, 5)["on"].to_list()
+    assert all(on[:21])  # through the rally (day 20 sees only the rally: its own drop is next_lr, unknown yet)
+    assert not any(on[22:])  # after the slide starts the index sits below its average
+
+
+def test_filter_off_days_hold_cash():
+    f = frame(oracle=5.0)
+    dates = f["date"].unique().sort()
+    off = dates[20:40].to_list()
+    on = run_book(f, HoldConfig(k=5, exit_k=5))
+    filt = run_book(f.with_columns((~pl.col("date").is_in(off)).alias("on")), HoldConfig(k=5, exit_k=5))
+    assert filt["invested"].sum() < on["invested"].sum()
+    flat = filt.filter(pl.col("date").is_in(off[1:]))
+    assert (flat["gross"] == 0).all() and not flat["invested"].any()
+    assert stats(filt)["invested_days"] < 1.0

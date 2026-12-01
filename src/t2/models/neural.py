@@ -527,7 +527,8 @@ def score_live(panel: pl.DataFrame, models: list[tuple[T2Net, dict]], data: Path
 
 
 # ----- CLI: compare against the LightGBM champion -----
-CASH_BOOK = {"k": 3, "exit_k": 200, "notional": 16_000.0, "long_only": True, "vehicle": "delivery"}
+CASH_BOOK = {"k": 5, "exit_k": 200, "notional": 48_000.0, "long_only": True, "vehicle": "delivery"}  # config/paper
+MARKET_FILTERS = (100, 200)  # days of the market trend filter tried on every book (0 = always invested)
 
 
 def book_setup(book: str) -> tuple[Config, dict]:
@@ -546,15 +547,23 @@ def book_setup(book: str) -> tuple[Config, dict]:
     return replace(ch.recipe, top_k=10), hold
 
 
-def book_stats(preds: pl.DataFrame, panel: pl.DataFrame, hold: dict | None = None) -> dict:
-    from t2.backtest.holding import HoldConfig, run_book, stats, yearly
+def book_stats(preds: pl.DataFrame, panel: pl.DataFrame, hold: dict | None = None, market: int = 0) -> dict:
+    """The book's walk-forward results; `market` > 0 adds the market trend filter of that many days. `daily` keeps
+    each day's net return, so live results can be checked against the backtest's range."""
+    from t2.backtest.holding import HoldConfig, market_trend, run_book, stats, yearly
     from t2.features import eod
 
     df = preds.select("date", "symbol", "score").join(
         panel.select("date", "symbol", "close", "y1", *eod.NEXT), on=["date", "symbol"]
     )
+    if market:
+        df = df.join(market_trend(panel, market), on="date", how="left").with_columns(pl.col("on").fill_null(True))
     daily = run_book(df, HoldConfig(**(hold or CASH_BOOK)))
-    return {"overall": stats(daily), "yearly": yearly(daily)}
+    return {
+        "overall": stats(daily),
+        "yearly": yearly(daily),
+        "daily": {"date": [str(d) for d in daily["date"].to_list()], "ret": [round(x, 6) for x in daily["ret"]]},
+    }
 
 
 BLENDS = (0.5, 0.25)  # share of the neural score; 50/50 is the pre-declared candidate, 25% is for information
@@ -660,6 +669,14 @@ def cmd_compare(a: argparse.Namespace) -> None:
             r["book"]["overall"]["annual_return"] > g["book"]["overall"]["annual_return"]
         )
 
+    scored = {"Neural": nn_preds, "LightGBM champion": lgb_preds} | {
+        f"Blend {w:.0%} neural": blend(nn_preds, lgb_preds, w) for w in BLENDS
+    }
+    res["market_filters"] = {
+        str(m): {name: book_stats(p, panel, hold, market=m)["overall"] for name, p in scored.items()}
+        for m in MARKET_FILTERS
+    }
+
     primary = res["blends"][f"{BLENDS[0]:g}"]
     res["verdict"] = (
         "neural beats the champion" if beats(res["neural"])
@@ -690,6 +707,24 @@ def cmd_compare(a: argparse.Namespace) -> None:
             f"| {name} | {o['ic_mean']:.4f} | {o['ic_hit']:.0%} | {o['long_hit']:.0%} | {b['annual_return']:+.1%} | "
             f"{b['sharpe']:.2f} | {b['max_drawdown']:.1%} |"
         )
+    lines += [
+        "",
+        f"Market trend filter ({a.book} book): in cash while the equal-weight market is below its N-day average",
+        "",
+        "| | filter | annual | Sharpe | max drawdown | days invested |",
+        "|---|---|---|---|---|---|",
+    ]
+    for name, r in rows:
+        b = r["book"]["overall"]
+        lines.append(
+            f"| {name} | none | {b['annual_return']:+.1%} | {b['sharpe']:.2f} | {b['max_drawdown']:.1%} | 100% |"
+        )
+        for m, by in res["market_filters"].items():
+            f = by[name]
+            lines.append(
+                f"| | {m} days | {f['annual_return']:+.1%} | {f['sharpe']:.2f} | {f['max_drawdown']:.1%} | "
+                f"{f['invested_days']:.0%} |"
+            )
     cols = list(ic_years)
     lines += ["", "| year | " + " | ".join(f"{c} IC" for c in cols) + " |", "|---" * (len(cols) + 1) + "|"]
     for y in years:
