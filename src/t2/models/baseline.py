@@ -150,7 +150,9 @@ def features(cfg: Config) -> list[str]:
 
 
 def train(df: pl.DataFrame, cfg: Config) -> lgb.Booster:
-    data = with_label(df, cfg.target)
+    # a fixed row order: polars joins and group-bys do not keep one, and LightGBM builds its feature bins from a
+    # sample of rows picked by position (200k of millions), so the same data in another order gives another model
+    data = with_label(df, cfg.target).sort("date", "symbol")
     ds = lgb.Dataset(data.select(features(cfg)).to_numpy(), label=data["label"].to_numpy(), free_raw_data=True)
     return lgb.train(PARAMS, ds, num_boost_round=cfg.rounds)
 
