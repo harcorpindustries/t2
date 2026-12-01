@@ -3,8 +3,9 @@
 After every full neural comparison (neural workflow) the candidates of that run are:
   LightGBM alone (weight 0), the neural model alone (weight 1) and the rank blends (weights 0.5, 0.25).
 Rule (the top-3 cash-book return is too noisy to rank models, so it is not used):
-  1. eligible: tested on at least the live setup's years, and its worst book drop is no deeper than LightGBM's
-     in the same run (headline-vector models too: headlines are embedded every evening before the signals)
+  1. eligible: tested on at least the live setup's years, and its worst book drop (the book as it trades, with its
+     market filter) is no deeper than LightGBM's in the same run (headline-vector models too: headlines are
+     embedded every evening before the signals)
   2. best: the eligible candidate with the highest walk-forward rank IC
   3. promoted when its IC beats the live setup's by more than MARGIN and it is a different setup; after a change
      of the stock universe (t2.features.eod.UNIVERSE) the live setup's numbers no longer compare, so the first
@@ -93,18 +94,19 @@ def candidates(res: dict) -> list[dict]:
     cfg = {k: v for k, v in res["neural"]["config"].items() if k in NN_KEYS}
 
     def row(name: str, weight: float, r: dict) -> dict:
+        b = r.get("traded") or r["book"]  # the book as it trades (with its market filter) when the run scored it
         return {
             "name": name,
             "weight": weight,
             "config": cfg if weight else {},
             "seeds": res.get("seeds", [0]) if weight else [],
             "ic": r["overall"]["ic_mean"],
-            "max_drawdown": r["book"]["overall"]["max_drawdown"],
-            "annual_return": r["book"]["overall"]["annual_return"],
+            "max_drawdown": b["overall"]["max_drawdown"],
+            "annual_return": b["overall"]["annual_return"],
             "years": res["years"],
             "run": str(res.get("run", "local")),
             "universe": res.get("universe", "with-etfs"),
-            "daily": r["book"].get("daily"),  # the backtest's daily book returns (kept apart from the live entry)
+            "daily": b.get("daily"),  # the backtest's daily book returns (kept apart from the live entry)
         }
 
     out = [row("LightGBM alone", 0.0, res["lightgbm"]), row("Neural alone", 1.0, res["neural"])]
