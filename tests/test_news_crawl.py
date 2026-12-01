@@ -6,6 +6,7 @@ def test_parse_when_reads_every_feed_date_style():
     assert parse_when("01-May-2026 16:15") == "2026-05-01T10:45:00+00:00"
     assert parse_when("01-Dec-2026") == "2026-11-30T18:30:00+00:00"
     assert parse_when("2026-12-01 18:35:46") == "2026-12-01T13:05:46+00:00"
+    assert parse_when("25 Nov, 2026 +0530") == "2026-11-24T18:30:00+00:00"  # SEBI
     assert parse_when("not a date") is None
 
 

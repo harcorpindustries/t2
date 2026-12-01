@@ -45,7 +45,14 @@ def parse_when(raw: str) -> str | None:
     except (TypeError, ValueError):
         pass
     text = raw.split(" +")[0].strip()
-    for fmt in ("%d-%b-%Y %H:%M:%S", "%d %b %Y %H:%M:%S", "%d-%b-%Y %H:%M", "%d-%b-%Y", "%Y-%m-%d %H:%M:%S"):
+    for fmt in (
+        "%d-%b-%Y %H:%M:%S",
+        "%d %b %Y %H:%M:%S",
+        "%d-%b-%Y %H:%M",
+        "%d-%b-%Y",
+        "%d %b, %Y",
+        "%Y-%m-%d %H:%M:%S",
+    ):
         try:  # %b matches any case (NOV, Nov)
             dt = datetime.strptime(text, fmt)
             return dt.replace(tzinfo=_IST).astimezone(UTC).isoformat(timespec="seconds")
