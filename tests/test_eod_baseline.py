@@ -123,3 +123,27 @@ def test_lightgbm_training_is_repeatable():
         return np.asarray(lgb.train(params, lgb.Dataset(x, y), num_boost_round=20).predict(x))
 
     assert np.array_equal(fit(), fit())
+
+
+def test_train_ignores_row_order(monkeypatch):
+    import numpy as np
+
+    from t2.models import baseline
+    from t2.models.baseline import Config, features, train
+
+    # bins from a small row sample, as on the real panel (millions of rows, 200k sampled)
+    monkeypatch.setattr(baseline, "PARAMS", baseline.PARAMS | {"bin_construct_sample_cnt": 300, "min_data_in_leaf": 50})
+
+    rng = np.random.default_rng(1)
+    cfg = Config(target="y1", rounds=10, extras=())
+    n = 3000
+    cols = {c: rng.normal(size=n) for c in features(cfg)}
+    df = pl.DataFrame(
+        {"date": [date(2024, 1, 1 + i % 28) for i in range(n)], "symbol": [f"S{i // 28}" for i in range(n)]}
+        | cols
+        | {"y1": rng.normal(size=n)}
+    )
+    x = df.select(features(cfg)).to_numpy()
+    a = np.asarray(train(df, cfg).predict(x))
+    b = np.asarray(train(df.sample(fraction=1.0, shuffle=True, seed=3), cfg).predict(x))
+    assert np.array_equal(a, b)
