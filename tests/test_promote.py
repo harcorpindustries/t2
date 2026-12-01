@@ -69,3 +69,21 @@ def test_drops_are_judged_on_the_book_as_traded():
     best, _ = promote.pick(res, LGB_LIVE)
     assert best is not None and best["weight"] == 0.5 and best["max_drawdown"] == -0.13
     assert best["daily"] == {"ret": [0]}
+
+
+def test_live_setup_failing_the_risk_check_is_replaced():
+    cfg = {"d_model": 64, "dropout": 0.3, "news_dims": 0, "steps": 3000}
+    nn_live = {"name": "Neural alone", "weight": 1.0, "config": cfg, "seeds": [0, 1, 2], "ic": 0.093, "years": YEARS,
+               "promoted": "x", "run": "0"}  # fmt: skip
+    res = _res(nn=(0.093, -0.70), b5=(0.090, -0.80), b25=(0.089, -0.80), lgb=(0.0907, -0.60))
+    best, why = promote.pick(res, nn_live)
+    assert best is not None and best["name"] == "LightGBM alone"
+    assert "fails the risk check" in why[-1]
+
+
+def test_risk_check_uses_the_averaged_drop():
+    res = _res(b5=(0.099, -0.70))
+    res["blends"]["0.5"]["risk_drawdown"] = -0.20
+    res["lightgbm"]["risk_drawdown"] = -0.30
+    best, _ = promote.pick(res, LGB_LIVE)
+    assert best is not None and best["weight"] == 0.5 and best["max_drawdown"] == -0.20
