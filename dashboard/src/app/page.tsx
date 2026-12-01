@@ -116,7 +116,8 @@ export default function Overview() {
         <Tile label="Positions" value={`${longs + shorts}`} loading={loading}
           note={shorts ? `${longs} long · ${shorts} short` : `open P&L ${signedRupees(open)}`} />
         <Tile label="Cash free" value={compactRupees(data?.cash)} loading={loading}
-          note={data?.cash != null && data.equity ? `${pct(data.cash / data.equity, 0, false)} of equity` : undefined} />
+          note={data?.market && !data.market.on ? "market filter: in cash"
+            : data?.cash != null && data.equity ? `${pct(data.cash / data.equity, 0, false)} of equity${data?.market ? " · filter: invested" : ""}` : undefined} />
         <Tile label="Charges paid" value={rupees(data?.stats?.charges)} loading={loading}
           note={data?.stats?.cost_drag != null ? `${pct(data.stats.cost_drag, 2, false)} of capital` : undefined} />
         <VsBacktestTile v={data?.vs_backtest ?? null} loading={loading} />

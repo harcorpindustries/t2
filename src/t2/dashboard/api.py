@@ -168,10 +168,13 @@ def book() -> dict:
     positions = rows(paper_db(), "select * from positions where qty != 0 order by qty desc")
     closes = _safe(last_closes, {})
     ranks: dict[str, int] = {}
+    market = None
     hist = _safe(signal_history, None)
     if hist is not None and not hist.is_empty():
         latest = hist.filter(hist["date"] == hist["date"].max())
         ranks = dict(zip(latest["symbol"].to_list(), latest["rank"].to_list(), strict=True))
+        if cfg.get("market_filter") and "market_on" in latest.columns and latest["market_on"][0] is not None:
+            market = {"on": bool(latest["market_on"][0]), "date": str(latest["date"][0])}
     sec = _safe(sectors, {})
     today = ins.now_ist().date()
     for p in positions:
@@ -208,6 +211,7 @@ def book() -> dict:
         "drawdown": [{"day": d["day"], "dd": x} for d, x in zip(marked, dd[1:] if capital else dd, strict=False)],
         "events": rows(paper_db(), "select * from events order by ts desc limit 200"),
         "kill": kill_state(),
+        "market": market,
         "vs_backtest": _safe(lambda: ins.vs_backtest(days, capital, backtest_series(cfg)), None) if capital else None,
     }
 
