@@ -36,7 +36,9 @@ IST = ZoneInfo("Asia/Kolkata")
 DATA = Path(os.environ.get("T2_PAPER_DIR", "/opt/t2/data"))
 CONFIG = Path(__file__).resolve().parents[3] / "config" / "paper" / "book.json"
 
-Quotes = Callable[[list[str]], dict[str, tuple[float, datetime]]]  # symbol -> (last price, last trade time IST)
+# symbol -> (last price, last trade time IST[, best bid, best ask]); fills cross the spread when bid/ask are known
+Quotes = Callable[[list[str]], dict[str, tuple]]
+MAX_SPREAD = 0.02  # a bid/ask further than this from the last price is stale or a thin book: use the last price
 
 
 @dataclass(frozen=True)
@@ -85,6 +87,9 @@ def connect(path: Path | None = None) -> sqlite3.Connection:
     path.parent.mkdir(parents=True, exist_ok=True)
     con = sqlite3.connect(path)
     con.executescript(SCHEMA)
+    cols = {r[1] for r in con.execute("pragma table_info(trades)")}
+    if "ref_price" not in cols:  # last traded price at the fill: price vs ref_price is the spread + slippage paid
+        con.execute("alter table trades add column ref_price real")
     return con
 
 
@@ -229,6 +234,17 @@ def make_book(held: dict[str, dict], live: dict[str, tuple[float, datetime]], cf
     return Book(pos, 0.0, last)
 
 
+def fill_price(q: tuple, side: Side, slippage_bps: float) -> float:
+    """Buy at the best ask, sell at the best bid (else the last price), plus slippage for size beyond the touch."""
+    last = float(q[0])
+    touch = None
+    if len(q) >= 4:
+        touch = q[3] if side == Side.BUY else q[2]
+    base = float(touch) if touch and abs(float(touch) / last - 1) <= MAX_SPREAD else last
+    slip = slippage_bps / 1e4
+    return round(base * (1 + slip if side == Side.BUY else 1 - slip), 2)
+
+
 def run_open(con: sqlite3.Connection, cfg: BookConfig, quotes: Quotes, now: datetime) -> dict:
     today = now.date()
     if con.execute("select 1 from days where day=?", (str(today),)).fetchone():
@@ -266,8 +282,7 @@ def run_open(con: sqlite3.Connection, cfg: BookConfig, quotes: Quotes, now: date
             continue
         last = live[s][0]
         side = Side.BUY if it["qty"] > 0 else Side.SELL
-        slip = cfg.slippage_bps / 1e4
-        price = round(last * (1 + slip if side == Side.BUY else 1 - slip), 2)
+        price = fill_price(live[s], side, cfg.slippage_bps)
         kind, product = cfg.kind_product
         order = Order(contract(s, cfg), side, abs(it["qty"]), price, product, now + timedelta(milliseconds=250 * n))
         decision = risk.check(order, book)
@@ -282,9 +297,9 @@ def run_open(con: sqlite3.Connection, cfg: BookConfig, quotes: Quotes, now: date
             continue
         c = apply_fill(con, s, it, price, c - ch, today, cfg.vehicle)
         con.execute(
-            "insert into trades (ts, day, symbol, side, qty, price, charges, reason, signal_date)"
-            " values (?,?,?,?,?,?,?,?,?)",
-            (now.isoformat(), str(today), s, side.value, abs(it["qty"]), price, ch, it["reason"], signal_date),
+            "insert into trades (ts, day, symbol, side, qty, price, charges, reason, signal_date, ref_price)"
+            " values (?,?,?,?,?,?,?,?,?,?)",
+            (now.isoformat(), str(today), s, side.value, abs(it["qty"]), price, ch, it["reason"], signal_date, last),
         )
         held = positions(con)
         book = make_book(held, live, cfg)
@@ -428,7 +443,8 @@ def breeze_quotes() -> Quotes:
             q = rows[0]
             try:
                 ltt = datetime.strptime(q["ltt"], "%d-%b-%Y %H:%M:%S")
-                out[s] = (float(q["ltp"]), ltt)
+                bid, ask = (float(q.get(k) or 0) or None for k in ("best_bid_price", "best_offer_price"))
+                out[s] = (float(q["ltp"]), ltt, bid, ask)
             except (KeyError, ValueError, TypeError):
                 continue
         return out
