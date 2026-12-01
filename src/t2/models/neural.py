@@ -683,6 +683,12 @@ def cmd_compare(a: argparse.Namespace) -> None:
     from t2.models.champion import CHAMPIONS
 
     live_filter = CHAMPIONS[a.book].market_filter
+    # each candidate's book as it trades live (its book's market filter): promotion judges drops on this, and
+    # its daily series is what the paper book is checked against
+    for name, r in [("Neural", res["neural"]), ("LightGBM champion", res["lightgbm"])] + [
+        (f"Blend {w:.0%} neural", res["blends"][f"{w:g}"]) for w in BLENDS
+    ]:
+        r["traded"] = book_stats(scored[name], panel, hold, market=live_filter) if live_filter else r["book"]
     res["stops"] = {
         "market_filter": live_filter,
         "by": {

@@ -60,3 +60,12 @@ def test_new_universe_promotes_the_best_outright():
     best, why = promote.pick(res, live)
     assert best is not None and best["universe"] == "stocks-only" and "new stock universe" in why[-1]
     assert promote.pick(res, best)[0] is None  # same universe and setup afterwards: nothing to do
+
+
+def test_drops_are_judged_on_the_book_as_traded():
+    res = _res(b5=(0.099, -0.70))  # unfiltered, the blend's drop is deeper than LightGBM's -60%
+    res["blends"]["0.5"]["traded"] = {"overall": {"max_drawdown": -0.13, "annual_return": 0.30}, "daily": {"ret": [0]}}
+    res["lightgbm"]["traded"] = {"overall": {"max_drawdown": -0.31, "annual_return": 0.27}}
+    best, _ = promote.pick(res, LGB_LIVE)
+    assert best is not None and best["weight"] == 0.5 and best["max_drawdown"] == -0.13
+    assert best["daily"] == {"ret": [0]}
