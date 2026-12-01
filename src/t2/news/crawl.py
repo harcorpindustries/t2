@@ -37,22 +37,45 @@ def now() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
 
 
+def parse_when(raw: str) -> str | None:
+    """Any feed date as UTC ISO: RFC 822, or NSE/SEBI style day-month-year in Indian time (with or without
+    seconds or time). None when it cannot be read."""
+    try:
+        return parsedate_to_datetime(raw).astimezone(UTC).isoformat(timespec="seconds")
+    except (TypeError, ValueError):
+        pass
+    text = raw.split(" +")[0].strip()
+    for fmt in ("%d-%b-%Y %H:%M:%S", "%d %b %Y %H:%M:%S", "%d-%b-%Y %H:%M", "%d-%b-%Y", "%Y-%m-%d %H:%M:%S"):
+        try:  # %b matches any case (NOV, Nov)
+            dt = datetime.strptime(text, fmt)
+            return dt.replace(tzinfo=_IST).astimezone(UTC).isoformat(timespec="seconds")
+        except ValueError:
+            continue
+    try:
+        dt = datetime.fromisoformat(text)
+        return (dt if dt.tzinfo else dt.replace(tzinfo=_IST)).astimezone(UTC).isoformat(timespec="seconds")
+    except ValueError:
+        return None
+
+
 def _iso(entry: feedparser.FeedParserDict) -> str | None:
     for key in ("published", "updated", "pubDate"):
         raw = entry.get(key)
-        if not raw:
-            continue
-        try:
-            return parsedate_to_datetime(str(raw)).astimezone(UTC).isoformat(timespec="seconds")
-        except (TypeError, ValueError):
-            for fmt in ("%d-%b-%Y %H:%M:%S", "%d %b %Y %H:%M:%S"):
-                try:  # NSE/SEBI style, Indian time
-                    dt = datetime.strptime(str(raw).split(" +")[0], fmt)
-                    return dt.replace(tzinfo=_IST).astimezone(UTC).isoformat(timespec="seconds")
-                except ValueError:
-                    continue
-            return str(raw)
+        if raw:
+            return parse_when(str(raw)) or str(raw)
     return None
+
+
+def fix_dates(con: sqlite3.Connection) -> int:
+    """Rewrite stored dates that are not UTC ISO yet (items saved before a format was understood)."""
+    bad = con.execute(
+        "select id, published_at from items"
+        " where published_at is not null and published_at not like '____-__-__T%+00:00'"
+    ).fetchall()
+    fixed = [(iso, i) for i, raw in bad if (iso := parse_when(raw)) and iso != raw]
+    con.executemany("update items set published_at=? where id=?", fixed)
+    con.commit()
+    return len(fixed)
 
 
 try:
@@ -162,6 +185,8 @@ def tag_untagged(con: sqlite3.Connection) -> None:
 
 def cmd_poll() -> None:
     con = connect()
+    if n := fix_dates(con):
+        print(f"fixed {n} stored dates")
     started = now()
     with httpx.Client(headers={"User-Agent": USER_AGENT}, timeout=30, follow_redirects=True) as client:
         for feed in FEEDS:
