@@ -120,6 +120,6 @@ def test_lightgbm_training_is_repeatable():
     params = PARAMS | {"min_data_in_leaf": 50}
 
     def fit() -> np.ndarray:
-        return lgb.train(params, lgb.Dataset(x, y), num_boost_round=20).predict(x)
+        return np.asarray(lgb.train(params, lgb.Dataset(x, y), num_boost_round=20).predict(x))
 
     assert np.array_equal(fit(), fit())
