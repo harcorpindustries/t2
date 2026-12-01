@@ -39,6 +39,11 @@ PARAMS = {
     "lambda_l2": 10.0,
     "verbosity": -1,
     "num_threads": os.cpu_count() or 4,
+    # same data -> same model: without a seed, bagging and feature sampling differ every run, and a top-5 book's
+    # backtest swung from -36% to -58% worst drop between two runs of the same comparison
+    "seed": 0,
+    "deterministic": True,
+    "force_row_wise": True,
 }
 
 
