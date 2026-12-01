@@ -107,3 +107,19 @@ def test_etfs_are_not_stocks():
     )  # fmt: skip
     assert df.filter(~is_etf())["symbol"].to_list() == ["RELIANCE", "TCS"]
     assert df.drop("isin").filter(~is_etf(["symbol"]))["symbol"].to_list() == ["RELIANCE", "TCS", "ODD"]
+
+
+def test_lightgbm_training_is_repeatable():
+    import lightgbm as lgb
+    import numpy as np
+
+    from t2.models.baseline import PARAMS
+
+    rng = np.random.default_rng(0)
+    x, y = rng.normal(size=(5000, 8)), rng.normal(size=5000)
+    params = PARAMS | {"min_data_in_leaf": 50}
+
+    def fit() -> np.ndarray:
+        return lgb.train(params, lgb.Dataset(x, y), num_boost_round=20).predict(x)
+
+    assert np.array_equal(fit(), fit())
