@@ -4,10 +4,12 @@ After every full neural comparison (neural workflow) the candidates of that run 
   LightGBM alone (weight 0), the neural model alone (weight 1) and the rank blends (weights 0.5, 0.25).
 Rule (the top-3 cash-book return is too noisy to rank models, so it is not used):
   1. eligible: tested on at least the live setup's years, and its worst book drop (the book as it trades, with its
-     market filter) is no deeper than LightGBM's in the same run (headline-vector models too: headlines are
+     market filter, averaged over top 5/10/20 books) is no deeper than LightGBM's in the same run
+     (headline-vector models too: headlines are
      embedded every evening before the signals)
   2. best: the eligible candidate with the highest walk-forward rank IC
-  3. promoted when its IC beats the live setup's by more than MARGIN and it is a different setup; after a change
+  3. promoted when its IC beats the live setup's by more than MARGIN and it is a different setup, or at once when the
+     live setup itself fails step 1 in this run; after a change
      of the stock universe (t2.features.eod.UNIVERSE) the live setup's numbers no longer compare, so the first
      full run on the new universe promotes its best setup outright (even the same one, with fresh numbers)
 The live setup is a small JSON file per book on the model repo (live/<book>.json, history under live/history/).
@@ -101,7 +103,8 @@ def candidates(res: dict) -> list[dict]:
             "config": cfg if weight else {},
             "seeds": res.get("seeds", [0]) if weight else [],
             "ic": r["overall"]["ic_mean"],
-            "max_drawdown": b["overall"]["max_drawdown"],
+            "max_drawdown": r.get("risk_drawdown", b["overall"]["max_drawdown"]),  # risk check: avg over book sizes
+            "book_drawdown": b["overall"]["max_drawdown"],
             "annual_return": b["overall"]["annual_return"],
             "years": res["years"],
             "run": str(res.get("run", "local")),
@@ -140,6 +143,10 @@ def pick(res: dict, live: dict, margin: float = MARGIN) -> tuple[dict | None, li
     if not ok:
         return None, [*why, "no eligible setup: the live setup stays"]
     best = max(ok, key=lambda c: c["ic"])
+    live_here = next((c for c in cands if same_setup(c, live)), None)
+    if live_here is not None and live_here not in ok and not same_setup(best, live):
+        return best, [*why, f"the live setup ({live['name']}) fails the risk check in this run: promote {best['name']} "
+                            f"(IC {best['ic']:.4f})"]  # fmt: skip
     if new_universe:
         return best, [*why, f"new stock universe ({best['universe']}): promote {best['name']} (IC {best['ic']:.4f}) "
                             "as the new baseline"]  # fmt: skip

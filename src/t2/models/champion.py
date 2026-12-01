@@ -23,13 +23,12 @@ from datetime import date
 from pathlib import Path
 
 import lightgbm as lgb
-import numpy as np
 import polars as pl
 from huggingface_hub import HfApi, hf_hub_download
 
 from t2.data import hf_store
 from t2.features import eod, extra
-from t2.models.baseline import Config, features, train
+from t2.models.baseline import SEEDS, Config, features, predict, train_seeds
 
 MODEL_REPO = os.environ.get("HF_MODEL_REPO", "harcorp/t2-models")
 
@@ -95,7 +94,7 @@ def cmd_train(data: Path, name: str) -> None:
     last = p["date"].max()
     assert isinstance(last, date)
     window = p.filter(pl.col("date") >= date(last.year - ch.recipe.train_years, 1, 1))
-    model = train(window, ch.recipe)
+    models = train_seeds(window, ch.recipe)
     info = hf_store.retry(hf_store.api().dataset_info, hf_store.DATASET_REPO)
     meta = {
         "name": name,
@@ -106,6 +105,7 @@ def cmd_train(data: Path, name: str) -> None:
         "universe": eod.UNIVERSE,
         "book": ch.book,
         "features": features(ch.recipe),
+        "seeds": list(SEEDS),  # model.txt is seed 0, model-<seed>.txt the others; scores are averaged
         "code_commit": git_sha(),
         "data_commit": info.sha,
     }
@@ -113,7 +113,8 @@ def cmd_train(data: Path, name: str) -> None:
         for sub in (ch.prefix, f"history/{name}/{last}"):
             d = Path(tmp) / sub
             d.mkdir(parents=True)
-            model.save_model(str(d / "model.txt"))
+            for seed, m in zip(SEEDS, models, strict=True):
+                m.save_model(str(d / ("model.txt" if seed == 0 else f"model-{seed}.txt")))
             (d / "meta.json").write_text(json.dumps(meta, indent=2))
         hf_store.retry(
             HfApi(token=os.environ.get("HF_TOKEN")).upload_folder,
@@ -124,18 +125,20 @@ def cmd_train(data: Path, name: str) -> None:
     print(json.dumps(meta, indent=2))
 
 
-def load_champion(name: str = "futures") -> tuple[lgb.Booster, dict]:
+def load_champion(name: str = "futures") -> tuple[list[lgb.Booster], dict]:
+    """The champion's models (one per seed; older champions have one) and its meta."""
     token = os.environ.get("HF_TOKEN")
     prefix = CHAMPIONS[name].prefix
-    mp = hf_store.retry(hf_hub_download, MODEL_REPO, f"{prefix}/model.txt", token=token)
     meta = json.loads(Path(hf_store.retry(hf_hub_download, MODEL_REPO, f"{prefix}/meta.json", token=token)).read_text())
-    return lgb.Booster(model_file=mp), meta
+    files = ["model.txt" if s == 0 else f"model-{s}.txt" for s in meta.get("seeds", [0])]
+    paths = [hf_store.retry(hf_hub_download, MODEL_REPO, f"{prefix}/{f}", token=token) for f in files]
+    return [lgb.Booster(model_file=p) for p in paths], meta
 
 
-def score_latest(p: pl.DataFrame, model: lgb.Booster, feats: list[str]) -> pl.DataFrame:
+def score_latest(p: pl.DataFrame, models: lgb.Booster | list[lgb.Booster], feats: list[str]) -> pl.DataFrame:
     last = p["date"].max()
     day = p.filter(pl.col("date") == last)
-    scores = np.asarray(model.predict(day.select(feats).to_numpy()))
+    scores = predict(models if isinstance(models, list) else [models], day.select(feats).to_numpy())
     return (
         day.select("date", "symbol", "close")
         .with_columns(pl.Series("score", scores))

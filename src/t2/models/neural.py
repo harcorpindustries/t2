@@ -529,6 +529,7 @@ def score_live(panel: pl.DataFrame, models: list[tuple[T2Net, dict]], data: Path
 # ----- CLI: compare against the LightGBM champion -----
 CASH_BOOK = {"k": 5, "exit_k": 200, "notional": 48_000.0, "long_only": True, "vehicle": "delivery"}  # config/paper
 MARKET_FILTERS = (100, 200)  # days of the market trend filter tried on every book (0 = always invested)
+RISK_KS = (5, 10, 20)  # book sizes whose worst drops (as traded) are averaged for the promotion risk check
 STOPS = (0.10, 0.15)  # per-position stop-losses tried on the book as it trades (with its live market filter)
 
 
@@ -689,6 +690,11 @@ def cmd_compare(a: argparse.Namespace) -> None:
         (f"Blend {w:.0%} neural", res["blends"][f"{w:g}"]) for w in BLENDS
     ]:
         r["traded"] = book_stats(scored[name], panel, hold, market=live_filter) if live_filter else r["book"]
+        # one top-5 book's worst drop swings with a few different picks; the average over book sizes does not
+        r["risk_drawdown"] = sum(
+            book_stats(scored[name], panel, hold | {"k": k}, market=live_filter)["overall"]["max_drawdown"]
+            for k in RISK_KS
+        ) / len(RISK_KS)
     res["stops"] = {
         "market_filter": live_filter,
         "by": {

@@ -149,12 +149,23 @@ def features(cfg: Config) -> list[str]:
     return eod.FEATURES + [c for g in cfg.extras for c in groups[g]]
 
 
-def train(df: pl.DataFrame, cfg: Config) -> lgb.Booster:
+SEEDS = (0, 1, 2)  # LightGBM is trained once per seed and the predictions averaged: one seed's top picks are luck
+
+
+def train_seeds(df: pl.DataFrame, cfg: Config, seeds: tuple[int, ...] = SEEDS) -> list[lgb.Booster]:
+    return [train(df, cfg, seed) for seed in seeds]
+
+
+def predict(models: list[lgb.Booster], x: np.ndarray) -> np.ndarray:
+    return np.mean([np.asarray(m.predict(x)) for m in models], axis=0)
+
+
+def train(df: pl.DataFrame, cfg: Config, seed: int = 0) -> lgb.Booster:
     # a fixed row order: polars joins and group-bys do not keep one, and LightGBM builds its feature bins from a
     # sample of rows picked by position (200k of millions), so the same data in another order gives another model
     data = with_label(df, cfg.target).sort("date", "symbol")
     ds = lgb.Dataset(data.select(features(cfg)).to_numpy(), label=data["label"].to_numpy(), free_raw_data=True)
-    return lgb.train(PARAMS, ds, num_boost_round=cfg.rounds)
+    return lgb.train(PARAMS | {"seed": seed}, ds, num_boost_round=cfg.rounds)
 
 
 def walk_forward(
@@ -176,9 +187,9 @@ def walk_forward(
         train_start = date(y - cfg.train_years, 1, 1)
         tr = train_panel.filter(pl.col("date").is_between(train_start, train_end))
         t0 = time.time()
-        model = train(tr, cfg)
+        models = train_seeds(tr, cfg)
         test = test.filter(pl.col(cfg.target).is_not_null())
-        scored = test.with_columns(pl.Series("score", np.asarray(model.predict(test.select(features(cfg)).to_numpy()))))
+        scored = test.with_columns(pl.Series("score", predict(models, test.select(features(cfg)).to_numpy())))
         m = {"year": y, "train_rows": tr.height, "train_end": str(train_end), "secs": round(time.time() - t0, 1)}
         m |= evaluate(scored, cfg)
         print(json.dumps({k: round(v, 4) if isinstance(v, float) else v for k, v in m.items()}), flush=True)
