@@ -208,7 +208,24 @@ def book() -> dict:
         "drawdown": [{"day": d["day"], "dd": x} for d, x in zip(marked, dd[1:] if capital else dd, strict=False)],
         "events": rows(paper_db(), "select * from events order by ts desc limit 200"),
         "kill": kill_state(),
+        "vs_backtest": _safe(lambda: ins.vs_backtest(days, capital, backtest_series(cfg)), None) if capital else None,
     }
+
+
+def backtest_series(cfg: dict) -> list[float]:
+    """The live setup's walk-forward daily book returns for the book this paper account follows (model repo)."""
+    book = "cash" if cfg.get("signals") == "signals-cash" else "futures"
+
+    def load() -> list[float]:
+        from huggingface_hub import hf_hub_download
+
+        from t2.models import promote
+
+        repo = os.environ.get("HF_MODEL_REPO", "harcorp/t2-models")
+        p = hf_hub_download(repo, promote.backtest_path(book), token=os.environ.get("HF_TOKEN"))
+        return [float(x) for x in json.loads(Path(p).read_text())["daily"]["ret"]]
+
+    return cached(f"backtest-{book}", 3600, lambda: _safe(load, []))
 
 
 @app.get("/api/benchmark")

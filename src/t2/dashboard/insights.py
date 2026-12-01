@@ -341,3 +341,39 @@ def now_ist() -> datetime:
     from zoneinfo import ZoneInfo
 
     return datetime.now(ZoneInfo("Asia/Kolkata")).replace(tzinfo=None)
+
+
+def vs_backtest(days: list[dict], capital: float, bt: list[float]) -> dict | None:
+    """Where the paper book's first N days sit among every N-day stretch of the live setup's backtest.
+
+    Both sides are returns on the money invested: the backtest's daily net book return, and the paper book's equity
+    change over the previous day's invested value (cash left over earns nothing in either, so it is left out).
+    `percentile` 50 is a typical stretch; below 5 or above 95 means live trading is behaving unlike the backtest.
+    """
+    marked = [d for d in days if d.get("equity") is not None and d.get("gross")]
+    if not marked or len(bt) < 60:
+        return None
+    rets = []
+    prev_eq, prev_gross = capital, float(marked[0]["gross"])
+    for d in marked:
+        rets.append((float(d["equity"]) - prev_eq) / prev_gross)
+        prev_eq, prev_gross = float(d["equity"]), float(d["gross"])
+    n = len(rets)
+    paper = sum(rets)
+    windows = sorted(sum(bt[i : i + n]) for i in range(len(bt) - n + 1))
+
+    def q(p: float) -> float:
+        return windows[min(len(windows) - 1, int(p * len(windows)))]
+
+    below = sum(1 for w in windows if w < paper)
+    return {
+        "days": n,
+        "paper": paper,
+        "percentile": 100 * below / len(windows),
+        "p5": q(0.05),
+        "p50": q(0.5),
+        "p95": q(0.95),
+        "paper_hit": sum(r > 0 for r in rets) / n,
+        "backtest_hit": sum(r > 0 for r in bt) / len(bt),
+        "backtest_daily": sum(bt) / len(bt),
+    }
