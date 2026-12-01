@@ -65,6 +65,11 @@ def live_path(book: str = "cash") -> str:
     return f"live/{book}.json"
 
 
+def backtest_path(book: str = "cash") -> str:
+    """The live setup's walk-forward daily book returns: what the paper book is checked against."""
+    return f"live/{book}-backtest.json"
+
+
 def _repo() -> str:
     return os.environ.get("HF_MODEL_REPO", "harcorp/t2-models")
 
@@ -99,6 +104,7 @@ def candidates(res: dict) -> list[dict]:
             "years": res["years"],
             "run": str(res.get("run", "local")),
             "universe": res.get("universe", "with-etfs"),
+            "daily": r["book"].get("daily"),  # the backtest's daily book returns (kept apart from the live entry)
         }
 
     out = [row("LightGBM alone", 0.0, res["lightgbm"]), row("Neural alone", 1.0, res["neural"])]
@@ -143,21 +149,30 @@ def pick(res: dict, live: dict, margin: float = MARGIN) -> tuple[dict | None, li
     return best, [*why, f"promote {best['name']}: IC {best['ic']:.4f} vs live {live['ic']:.4f}"]
 
 
-def publish(entry: dict, book: str = "cash") -> None:
+def publish(entry: dict | None, book: str = "cash", daily: dict | None = None, run: str = "") -> None:
+    """Write the new live entry (and its history copy) and/or the live setup's backtest series."""
     from huggingface_hub import HfApi
 
     with tempfile.TemporaryDirectory() as tmp:
-        for sub in (live_path(book), f"live/history/{book}/{entry['promoted']}-{entry['run']}.json"):
+        files = {}
+        if entry is not None:
+            for sub in (live_path(book), f"live/history/{book}/{entry['promoted']}-{entry['run']}.json"):
+                files[sub] = entry
+        if daily:
+            files[backtest_path(book)] = {"run": run, "daily": daily}
+        for sub, body in files.items():
             f = Path(tmp) / sub
             f.parent.mkdir(parents=True, exist_ok=True)
-            f.write_text(json.dumps(entry, indent=2))
+            f.write_text(json.dumps(body, indent=2))
         from t2.data import hf_store
 
         hf_store.retry(
             HfApi(token=os.environ.get("HF_TOKEN")).upload_folder,
             repo_id=_repo(),
             folder_path=tmp,
-            commit_message=f"{book}: promote {entry['name']} (run {entry['run']})",
+            commit_message=f"{book}: promote {entry['name']} (run {entry['run']})"
+            if entry
+            else f"{book}: backtest series",
         )
 
 
@@ -176,10 +191,16 @@ def cmd_check(a: argparse.Namespace) -> None:
         with open(summary, "a") as fh:
             fh.write(md)
     if best is None:
+        # the live setup stays: refresh its backtest series when this run scored the same setup
+        same = next((c for c in candidates(res) if same_setup(c, live)), None)
+        if a.publish and same and same.get("daily"):
+            publish(None, a.book, same["daily"], same["run"])
+            print(f"published {backtest_path(a.book)}")
         return
+    daily = best.pop("daily", None)
     entry = best | {"promoted": str(date.today()), "how": "automatic", "replaced": live["name"]}
     if a.publish:
-        publish(entry, a.book)
+        publish(entry, a.book, daily, entry["run"])
         print(f"published {live_path(a.book)}")
     if out := os.environ.get("GITHUB_OUTPUT"):
         with open(out, "a") as fh:

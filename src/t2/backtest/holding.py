@@ -64,8 +64,23 @@ def rebalance(
     return keep_l, keep_s, new_l, new_s[: k - len(keep_s)]
 
 
+def market_trend(panel: pl.DataFrame, days: int) -> pl.DataFrame:
+    """date -> on: the equal-weight market index (all stocks in `panel`) is at or above its `days`-day average.
+
+    Known at day t's close, so it can decide day t's orders: the index at t sums the market's close-to-close returns
+    up to t (next_lr of day t-1). Days before the average exists count as on.
+    """
+    m = panel.group_by("date").agg(pl.col("next_lr").mean().alias("m")).sort("date")
+    idx = pl.col("m").fill_null(0).cum_sum().shift(1).fill_null(0)
+    ma = idx.rolling_mean(days, min_samples=days)
+    return m.select("date", (ma.is_null() | (idx >= ma)).alias("on"))
+
+
 def run_book(df: pl.DataFrame, cfg: HoldConfig) -> pl.DataFrame:
-    """df: date, symbol, close, score, y1, next_gap, next_lr. One output row per decision date t (P&L on t+1)."""
+    """df: date, symbol, close, score, y1, next_gap, next_lr[, on]. One output row per decision date t (P&L on t+1).
+
+    With an `on` column (a market filter), a day that is off empties the book (exits at the next open) and opens
+    nothing; the money sits in cash, earning nothing."""
     longs: set[str] = set()
     shorts: set[str] = set()
     rows = []
@@ -77,6 +92,8 @@ def run_book(df: pl.DataFrame, cfg: HoldConfig) -> pl.DataFrame:
         info = {r["symbol"]: r for r in day.iter_rows(named=True)}
 
         keep_l, keep_s, new_l, new_s = rebalance(longs, shorts, syms, cfg.k, cfg.exit_k)
+        if "on" in day.columns and not day["on"][0]:
+            keep_l, keep_s, new_l, new_s = set(), set(), [], []
         if cfg.long_only:
             keep_s, new_s = set(), []
         exit_l, exit_s = longs - keep_l, shorts - keep_s
@@ -106,6 +123,7 @@ def run_book(df: pl.DataFrame, cfg: HoldConfig) -> pl.DataFrame:
                 "cost": cost / slots,
                 "ret": (pnl - cost) / slots,
                 "trades": len(new_l) + len(new_s) + len(exit_l) + len(exit_s),
+                "invested": bool(keep_l or keep_s or new_l or new_s),
             }
         )
         longs, shorts = keep_l | set(new_l), keep_s | set(new_s)
@@ -130,6 +148,7 @@ def stats(daily: pl.DataFrame) -> dict[str, float]:
         "net_bps": m * 1e4,
         "trades_per_day": f(daily["trades"].mean()),
         "bench_annual": f(daily["bench"].mean()) * 252 if "bench" in daily.columns else 0.0,
+        "invested_days": f(daily["invested"].mean()) if "invested" in daily.columns else 1.0,
     }
 
 
