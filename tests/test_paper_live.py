@@ -249,3 +249,16 @@ def test_fills_record_the_last_price(tmp_path, monkeypatch):
     con.close()
     con = pl_live.connect(tmp_path / "paper.db")
     assert "ref_price" in {r[1] for r in con.execute("pragma table_info(trades)")}
+
+
+def test_market_filter_off_sells_everything_and_buys_nothing():
+    from dataclasses import replace
+
+    c = replace(delivery_cfg(), market_filter=True)
+    held = {"A": {"qty": 10, "avg_price": 1000.0, "lot_size": 1, "expiry": None}}
+    off = signals(list("BCDEF")).with_columns(pl.lit(False).alias("market_on"))
+    assert plan(held, off, c, TODAY) == [{"symbol": "A", "qty": -10, "reason": "market filter"}]
+    on = off.with_columns(pl.lit(True).alias("market_on"))
+    assert any(i["qty"] > 0 for i in plan(held, on, c, TODAY))
+    assert any(i["qty"] > 0 for i in plan(held, off, delivery_cfg(), TODAY))  # filter not enabled: ignored
+    assert plan({}, off, c, TODAY) == []

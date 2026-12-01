@@ -8,6 +8,7 @@
   "vehicle": "delivery",
   "long_only": true,
   "signals": "signals-cash",
+  "market_filter": true,
   "risk": {
     "capital": 275000,
     "max_order_value": 60000,

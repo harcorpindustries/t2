@@ -41,6 +41,7 @@ class Champion:
     prefix: str  # model repo folder
     signals: str  # dataset folder
     blend: bool = False  # rank-blend in the neural model at the promoted weight (t2.models.promote)
+    market_filter: int = 0  # days of the market trend filter stamped on the signals (0 = none)
 
 
 CHAMPIONS = {
@@ -53,10 +54,11 @@ CHAMPIONS = {
     ),
     "cash": Champion(
         Config(target="y5", train_years=6, rounds=300, universe="all", train_universe="all", extras=("fno", "news")),
-        {"k": 3, "exit_k": 200, "notional_per_position": 16_000.0, "vehicle": "delivery", "long_only": True},
+        {"k": 5, "exit_k": 200, "notional_per_position": 48_000.0, "vehicle": "delivery", "long_only": True},
         "champion-cash",
         "signals-cash",
         blend=True,  # the weight is promoted automatically (live/cash.json on the model repo)
+        market_filter=200,  # 2026-12-02 comparison: worst drop -36% -> -14%, Sharpe 1.90 -> 1.85
     ),
 }
 
@@ -222,6 +224,17 @@ def lots(root: Path, session: date) -> pl.DataFrame:
     )
 
 
+def market_on(full: pl.DataFrame, session: date, days: int) -> bool:
+    """The market trend filter for orders on the next session: is the equal-weight market index at `session`'s
+    close at or above its `days`-day average? Same rule as the backtest (t2.backtest.holding.market_trend)."""
+    from t2.backtest.holding import market_trend
+
+    t = market_trend(full, days).filter(pl.col("date") == session)
+    on = bool(t["on"][0]) if t.height else True
+    print(f"market filter ({days} days) at {session}: {'invested' if on else 'in cash'}")
+    return on
+
+
 def cmd_signals(data: Path, name: str, max_age_days: int) -> None:
     ch = CHAMPIONS[name]
     model, meta = load_champion(name)
@@ -239,6 +252,11 @@ def cmd_signals(data: Path, name: str, max_age_days: int) -> None:
         pl.lit(meta["data_last_date"]).alias("model_data_last_date"),
         pl.lit(meta["code_commit"]).alias("model_commit"),
     )
+    if ch.market_filter:
+        sig = sig.with_columns(
+            pl.lit(market_on(full, session, ch.market_filter)).alias("market_on"),
+            pl.lit(ch.market_filter).alias("market_days"),
+        )
     missing = sig.filter(pl.col("lot_size").is_null()).height
     print(f"signals for {session} ({used}): {sig.height} stocks ({missing} without a futures lot)")
     print(sig.head(10).select("rank", "symbol", "score", "close", "lot_size"))

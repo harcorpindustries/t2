@@ -53,6 +53,7 @@ class BookConfig:
     vehicle: str = "fut"  # "fut": stock futures (lots, margin, rolls) | "delivery": cash shares, fully paid
     long_only: bool = False
     signals: str = "signals"  # dataset folder of the champion this book follows
+    market_filter: bool = False  # obey the signals' market_on flag: off = sell everything, buy nothing
 
     @property
     def kind_product(self) -> tuple[Kind, Product]:
@@ -170,6 +171,10 @@ def latest_signals(today: date, folder: str = "signals") -> pl.DataFrame:
         return pl.read_parquet(p)
 
 
+def market_off(sig: pl.DataFrame, cfg: BookConfig) -> bool:
+    return cfg.market_filter and "market_on" in sig.columns and sig.height > 0 and not sig["market_on"][0]
+
+
 def plan(held: dict[str, dict], sig: pl.DataFrame, cfg: BookConfig, today: date) -> list[dict]:
     """Orders (as intents) that move the held book to today's target. Pure: no I/O."""
     tradable = (sig.filter(pl.col("lot_size").is_not_null()) if cfg.vehicle == "fut" else sig).sort("rank")
@@ -177,6 +182,8 @@ def plan(held: dict[str, dict], sig: pl.DataFrame, cfg: BookConfig, today: date)
     info = {r["symbol"]: r for r in tradable.iter_rows(named=True)}
     longs = {s for s, p in held.items() if p["qty"] > 0}
     shorts = {s for s, p in held.items() if p["qty"] < 0}
+    if market_off(sig, cfg):  # the market is below its trend: the whole book waits in cash
+        return [{"symbol": s, "qty": -held[s]["qty"], "reason": "market filter"} for s in sorted(longs | shorts)]
     keep_l, keep_s, new_l, new_s = rebalance(longs, shorts, ranked, cfg.k, cfg.exit_k)
     if cfg.long_only:
         keep_s, new_s = set(), []

@@ -39,3 +39,15 @@ def test_neural_ranks_only_among_the_books_stocks():
     nn = pl.DataFrame({"symbol": ["A", "B", "C", "D", "X", "Y"], "score": [4.0, 3.0, 2.0, 1.0, 9.0, 8.0]})
     out = blend_signals(_sig(), nn, 1.0)
     assert out["symbol"].to_list() == ["A", "B", "C", "D"] and out["score"].to_list() == [1.0, 0.75, 0.5, 0.25]
+
+
+def test_market_on_matches_the_backtest_rule():
+    from datetime import date, timedelta
+
+    from t2.models.champion import market_on
+
+    days = [date(2024, 1, 1) + timedelta(days=i) for i in range(30)]
+    full = pl.DataFrame({"date": days, "symbol": ["A"] * 30, "next_lr": [0.01] * 20 + [-0.05] * 10})
+    assert market_on(full, days[15], 5) is True
+    assert market_on(full, days[25], 5) is False
+    assert market_on(full, date(2030, 1, 1), 5) is True  # unknown session: invested

@@ -251,10 +251,11 @@ def signal_history(cache: Path, folder: str, last_n: int = 90) -> pl.DataFrame:
         p = local if local.exists() and i < len(files) - 1 else hf_store.download(path, cache)
         if p:
             df = pl.read_parquet(p)
-            frames.append(df.select("date", "symbol", "rank", "score", "close"))
+            keep = ["date", "symbol", "rank", "score", "close"] + [c for c in ("market_on",) if c in df.columns]
+            frames.append(df.select(keep))
     if not frames:
         return pl.DataFrame()
-    return pl.concat(frames, how="vertical_relaxed")
+    return pl.concat(frames, how="diagonal_relaxed")
 
 
 # ----- NSE public files: Nifty 50 closes and the industry of each stock -----
