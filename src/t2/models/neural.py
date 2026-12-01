@@ -529,6 +529,7 @@ def score_live(panel: pl.DataFrame, models: list[tuple[T2Net, dict]], data: Path
 # ----- CLI: compare against the LightGBM champion -----
 CASH_BOOK = {"k": 5, "exit_k": 200, "notional": 48_000.0, "long_only": True, "vehicle": "delivery"}  # config/paper
 MARKET_FILTERS = (100, 200)  # days of the market trend filter tried on every book (0 = always invested)
+STOPS = (0.10, 0.15)  # per-position stop-losses tried on the book as it trades (with its live market filter)
 
 
 def book_setup(book: str) -> tuple[Config, dict]:
@@ -547,7 +548,9 @@ def book_setup(book: str) -> tuple[Config, dict]:
     return replace(ch.recipe, top_k=10), hold
 
 
-def book_stats(preds: pl.DataFrame, panel: pl.DataFrame, hold: dict | None = None, market: int = 0) -> dict:
+def book_stats(
+    preds: pl.DataFrame, panel: pl.DataFrame, hold: dict | None = None, market: int = 0, stop: float = 0.0
+) -> dict:
     """The book's walk-forward results; `market` > 0 adds the market trend filter of that many days. `daily` keeps
     each day's net return, so live results can be checked against the backtest's range."""
     from t2.backtest.holding import HoldConfig, market_trend, run_book, stats, yearly
@@ -558,7 +561,7 @@ def book_stats(preds: pl.DataFrame, panel: pl.DataFrame, hold: dict | None = Non
     )
     if market:
         df = df.join(market_trend(panel, market), on="date", how="left").with_columns(pl.col("on").fill_null(True))
-    daily = run_book(df, HoldConfig(**(hold or CASH_BOOK)))
+    daily = run_book(df, HoldConfig(**(hold or CASH_BOOK), stop=stop))
     return {
         "overall": stats(daily),
         "yearly": yearly(daily),
@@ -677,6 +680,19 @@ def cmd_compare(a: argparse.Namespace) -> None:
         for m in MARKET_FILTERS
     }
 
+    from t2.models.champion import CHAMPIONS
+
+    live_filter = CHAMPIONS[a.book].market_filter
+    res["stops"] = {
+        "market_filter": live_filter,
+        "by": {
+            str(st): {
+                name: book_stats(p, panel, hold, market=live_filter, stop=st)["overall"] for name, p in scored.items()
+            }
+            for st in (0.0, *STOPS)
+        },
+    }
+
     primary = res["blends"][f"{BLENDS[0]:g}"]
     res["verdict"] = (
         "neural beats the champion" if beats(res["neural"])
@@ -724,6 +740,22 @@ def cmd_compare(a: argparse.Namespace) -> None:
             lines.append(
                 f"| | {m} days | {f['annual_return']:+.1%} | {f['sharpe']:.2f} | {f['max_drawdown']:.1%} | "
                 f"{f['invested_days']:.0%} |"
+            )
+    filt = f"{live_filter}-day market filter" if live_filter else "no market filter"
+    lines += [
+        "",
+        f"Stop-loss per position ({a.book} book as traded: {filt}; a stopped stock waits 20 sessions)",
+        "",
+        "| | stop | annual | Sharpe | max drawdown | trades/day |",
+        "|---|---|---|---|---|---|",
+    ]
+    for name, _ in rows:
+        for st, by in res["stops"]["by"].items():
+            f = by[name]
+            label = "none" if float(st) == 0 else f"-{float(st):.0%}"
+            lines.append(
+                f"| {name if float(st) == 0 else ''} | {label} | {f['annual_return']:+.1%} | {f['sharpe']:.2f} | "
+                f"{f['max_drawdown']:.1%} | {f['trades_per_day']:.2f} |"
             )
     cols = list(ic_years)
     lines += ["", "| year | " + " | ".join(f"{c} IC" for c in cols) + " |", "|---" * (len(cols) + 1) + "|"]

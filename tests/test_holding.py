@@ -79,3 +79,17 @@ def test_filter_off_days_hold_cash():
     flat = filt.filter(pl.col("date").is_in(off[1:]))
     assert (flat["gross"] == 0).all() and not flat["invested"].any()
     assert stats(filt)["invested_days"] < 1.0
+
+
+def test_stop_loss_sells_losers_and_waits_before_buying_again():
+    days = [date(2025, 1, 1) + timedelta(days=i) for i in range(10)]
+    rows = []
+    for d in days:
+        # A always ranks first and keeps falling 6% a day; B..F are flat
+        rows.append((d, "A", 100.0, 10.0, -0.06, 0.0, -0.06))
+        rows += [(d, s, 100.0, 1.0 - j / 10, 0.0, 0.0, 0.0) for j, s in enumerate("BCDEF")]
+    f = pl.DataFrame(rows, schema=["date", "symbol", "close", "score", "y1", "next_gap", "next_lr"], orient="row")
+    plain = run_book(f, HoldConfig(k=1, exit_k=3, long_only=True, min_hold_names=1))
+    stopped = run_book(f, HoldConfig(k=1, exit_k=3, long_only=True, min_hold_names=1, stop=0.10, cooldown=5))
+    assert stats(stopped)["annual_return"] > stats(plain)["annual_return"]  # A is cut after ~2 losing days
+    assert stopped["trades"].sum() > plain["trades"].sum()
