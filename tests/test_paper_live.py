@@ -262,3 +262,49 @@ def test_market_filter_off_sells_everything_and_buys_nothing():
     assert any(i["qty"] > 0 for i in plan(held, on, c, TODAY))
     assert any(i["qty"] > 0 for i in plan(held, off, delivery_cfg(), TODAY))  # filter not enabled: ignored
     assert plan({}, off, c, TODAY) == []
+
+
+def test_open_routes_every_trade_and_dry_run_errors_do_not_stop_the_book(tmp_path, monkeypatch):
+    monkeypatch.setattr(pl_live, "DATA", tmp_path)
+    monkeypatch.setattr(pl_live, "latest_signals", lambda today, folder="signals": signals(list("ABCDEFGH")))
+    con = connect(tmp_path / "paper.db")
+    seen = []
+
+    def route(order, q, paper_price, reason, day):
+        seen.append((order.contract.symbol, order.side.value, order.qty, reason))
+        if order.contract.symbol == "A":
+            raise RuntimeError("bad code")
+        return None
+
+    r = run_open(con, delivery_cfg(), quotes({}), NOW, route=route)
+    assert r["filled"] == 3 and {s for s, *_ in seen} == {"A", "B", "C"}
+    assert con.execute("select count(*) from events where kind='order_error'").fetchone()[0] == 1
+
+
+def test_open_follows_real_fills_when_live(tmp_path, monkeypatch):
+    monkeypatch.setattr(pl_live, "DATA", tmp_path)
+    monkeypatch.setattr(pl_live, "latest_signals", lambda today, folder="signals": signals(list("ABCDEFGH")))
+    con = connect(tmp_path / "paper.db")
+
+    def route(order, q, paper_price, reason, day):
+        return {"A": (10, 1002.0), "B": (4, 1001.0), "C": (0, 0.0)}[order.contract.symbol]
+
+    r = run_open(con, delivery_cfg(), quotes({}), NOW, route=route)
+    held = positions(con)
+    assert r["filled"] == 2 and r["blocked"] == 1
+    assert held["A"]["avg_price"] == 1002.0 and held["B"]["qty"] == 4 and "C" not in held
+
+
+def test_open_summary_shows_the_dry_run():
+    from t2 import alerts
+
+    msg = alerts.open_summary(
+        {
+            "filled": 3,
+            "blocked": 0,
+            "charges": 30.0,
+            "signal_date": "x",
+            "orders": {"mode": "dry run", "orders": 3, "rejected": 0, "value": 144000, "limit_vs_paper_bps": 5.2},
+        }
+    )
+    assert "real orders (dry run): 3 built, 0 rejected" in msg and "+5.2 bps" in msg

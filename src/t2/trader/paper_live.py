@@ -1,4 +1,7 @@
-"""Live paper trading of the champion book on the server: real signals, real prices, simulated fills. No orders.
+"""Live paper trading of the champion book on the server: real signals, real prices, simulated fills.
+
+Each trade is also built into the real Breeze order that would carry it (t2.trader.order_router) and recorded, not
+sent: the dry run of the real-order path. Nothing reaches the exchange unless both live gates are opened.
 
     python -m t2.trader.paper_live open    # 09:20 IST: rebalance to today's signals at live prices
     python -m t2.trader.paper_live close   # 15:35 IST: mark to market, record the day, export to HF
@@ -21,6 +24,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
+from typing import Any
 from zoneinfo import ZoneInfo
 
 import polars as pl
@@ -54,6 +58,7 @@ class BookConfig:
     long_only: bool = False
     signals: str = "signals"  # dataset folder of the champion this book follows
     market_filter: bool = False  # obey the signals' market_on flag: off = sell everything, buy nothing
+    orders: dict | None = None  # real-order settings (order_router.OrderConfig); absent = dry run, defaults
 
     @property
     def kind_product(self) -> tuple[Kind, Product]:
@@ -252,7 +257,13 @@ def fill_price(q: tuple, side: Side, slippage_bps: float) -> float:
     return round(base * (1 + slip if side == Side.BUY else 1 - slip), 2)
 
 
-def run_open(con: sqlite3.Connection, cfg: BookConfig, quotes: Quotes, now: datetime) -> dict:
+# called for every trade that passed risk and cash: (order, quote, paper price, reason, day) -> real fill or None
+Route = Callable[[Order, tuple, float, str, date], "tuple[int, float] | None"]
+
+
+def run_open(
+    con: sqlite3.Connection, cfg: BookConfig, quotes: Quotes, now: datetime, route: Route | None = None
+) -> dict:
     today = now.date()
     if con.execute("select 1 from days where day=?", (str(today),)).fetchone():
         return {"skipped": "already traded today"}
@@ -302,6 +313,23 @@ def run_open(con: sqlite3.Connection, cfg: BookConfig, quotes: Quotes, now: date
             con.execute("insert into events values (?,?,?)", (now.isoformat(), "blocked", f"{s}: insufficient cash"))
             blocked += 1
             continue
+        if route is not None:
+            try:
+                real = route(order, live[s], price, it["reason"], today)
+            except Exception as exc:
+                if getattr(route, "live", False):
+                    raise
+                real = None  # the dry run must never stop the paper book
+                con.execute("insert into events values (?,?,?)", (now.isoformat(), "order_error", f"{s}: {exc}"[:300]))
+            if real is not None:  # live: the book follows the real fill
+                got, avg = real
+                if got == 0:
+                    con.execute("insert into events values (?,?,?)", (now.isoformat(), "unfilled", s))
+                    blocked += 1
+                    continue
+                it = {**it, "qty": got if it["qty"] > 0 else -got}
+                price = round(avg, 2)
+                ch = charges(kind, product, side, got, price, today).total
         c = apply_fill(con, s, it, price, c - ch, today, cfg.vehicle)
         con.execute(
             "insert into trades (ts, day, symbol, side, qty, price, charges, reason, signal_date, ref_price)"
@@ -329,6 +357,10 @@ def run_open(con: sqlite3.Connection, cfg: BookConfig, quotes: Quotes, now: date
         "blocked": blocked,
         "charges": total_ch,
     }
+    if route is not None:
+        from t2.trader.order_router import day_summary
+
+        out["orders"] = day_summary(con, today)
     if behind:
         out["warning"] = f"traded on picks from {signal_date}; the {last_session(today)} signals were not ready"
     return out
@@ -398,17 +430,24 @@ def export(con: sqlite3.Connection) -> None:
     trades = pl.read_database("select rowid as id, * from trades where exported=0", con)
     days = pl.read_database("select * from days order by day", con)
     pos = pl.read_database("select * from positions where qty != 0", con)
+    has_orders = con.execute("select 1 from sqlite_master where name='orders'").fetchone()
+    orders = pl.read_database("select rowid as id, * from orders where exported=0", con) if has_orders else None
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S")
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp) / "paper"
         (root / "trades").mkdir(parents=True)
         if trades.height:
             trades.drop("exported").write_parquet(root / "trades" / f"{stamp}.parquet")
+        if orders is not None and orders.height:
+            (root / "orders").mkdir()
+            orders.drop("exported").write_parquet(root / "orders" / f"{stamp}.parquet")
         days.write_parquet(root / "days.parquet")
         pos.write_parquet(root / "positions.parquet")
         hf_store.upload_folder(Path(tmp), f"paper book {stamp}: {trades.height} trades")
     if trades.height:
         con.executemany("update trades set exported=1 where rowid=?", [(i,) for i in trades["id"].to_list()])
+    if orders is not None and orders.height:
+        con.executemany("update orders set exported=1 where rowid=?", [(i,) for i in orders["id"].to_list()])
     con.commit()
 
 
@@ -424,8 +463,8 @@ def quote_once(call: Callable[[], object], tries: int = 3, wait: float = 1.0) ->
     return None
 
 
-def breeze_quotes() -> Quotes:
-    """Live cash quotes from Breeze (REST, one call per symbol)."""
+def breeze_session() -> tuple[Any, dict[str, str]]:
+    """A logged-in Breeze client and the NSE symbol -> Breeze code map."""
     from breeze_connect import BreezeConnect
 
     from t2.brokers.breeze_check import load_env
@@ -436,7 +475,12 @@ def breeze_quotes() -> Quotes:
     breeze.generate_session(
         api_secret=os.environ["BREEZE_API_SECRET"], session_token=os.environ["BREEZE_SESSION_TOKEN"]
     )
-    code = cash_codes(load_master())  # the cash book buys any liquid stock, not only F&O ones
+    return breeze, cash_codes(load_master())  # the cash book buys any liquid stock, not only F&O ones
+
+
+def breeze_quotes(session: tuple[Any, dict[str, str]] | None = None) -> Quotes:
+    """Live cash quotes from Breeze (REST, one call per symbol)."""
+    breeze, code = session or breeze_session()
 
     def get(symbols: list[str]) -> dict[str, tuple[float, datetime]]:
         out = {}
@@ -457,6 +501,17 @@ def breeze_quotes() -> Quotes:
         return out
 
     return get
+
+
+def router(con: sqlite3.Connection, cfg: BookConfig, session: tuple[Any, dict[str, str]], quotes: Quotes):
+    """The real-order router for this book: dry run unless both live gates are open."""
+    from t2.brokers.breeze_orders import BreezeOrders
+    from t2.trader.order_router import OrderConfig, Router
+
+    oc = OrderConfig.from_dict(cfg.orders)
+    breeze, codes = session
+    broker = BreezeOrders(breeze, codes, oc.mode)
+    return Router(con, broker, oc, lambda s: quotes([s]).get(s))
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -481,7 +536,12 @@ def main(argv: list[str] | None = None) -> int:
         "select equity from days where equity is not null and day < ? order by day desc limit 1", (str(now.date()),)
     ).fetchone()
     try:
-        result = (run_open if a.cmd == "open" else run_close)(con, cfg, breeze_quotes(), now)
+        session = breeze_session()
+        quotes = breeze_quotes(session)
+        if a.cmd == "open":
+            result = run_open(con, cfg, quotes, now, route=router(con, cfg, session, quotes))
+        else:
+            result = run_close(con, cfg, quotes, now)
     except Exception as exc:
         alerts.send(f"T2 paper {a.cmd} failed: {type(exc).__name__}: {exc}"[:500])
         raise
