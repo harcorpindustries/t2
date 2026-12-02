@@ -53,6 +53,12 @@ def open_summary(result: dict) -> str:
         f"T2 paper open: {result.get('filled', 0)} filled, {result.get('blocked', 0)} blocked, "
         f"charges {rupees(result.get('charges'))} (signals from {result.get('signal_date')})"
     )
+    o = result.get("orders")
+    if o:
+        gap = o.get("limit_vs_paper_bps")
+        msg += f"\nreal orders ({o.get('mode', 'dry run')}): {o['orders']} built, {o['rejected']} rejected"
+        msg += f", value {rupees(o['value'])}"
+        msg += f", limit vs paper fill {gap:+.1f} bps" if gap is not None else ""
     return msg + (f"\nWARNING: {result['warning']}" if result.get("warning") else "")
 
 
