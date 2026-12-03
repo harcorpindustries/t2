@@ -93,3 +93,20 @@ def test_stop_loss_sells_losers_and_waits_before_buying_again():
     stopped = run_book(f, HoldConfig(k=1, exit_k=3, long_only=True, min_hold_names=1, stop=0.10, cooldown=5))
     assert stats(stopped)["annual_return"] > stats(plain)["annual_return"]  # A is cut after ~2 losing days
     assert stopped["trades"].sum() > plain["trades"].sum()
+
+
+def test_market_trend_band_stops_flip_flopping():
+    from datetime import date, timedelta
+
+    import polars as pl
+
+    from t2.backtest.holding import market_trend, switches
+
+    # a market that rises, then wobbles just around its 3-day average
+    moves = [0.02, 0.02, 0.02, 0.02, -0.03, 0.004, -0.006, 0.006, -0.006, 0.006, -0.03, -0.03, -0.03]
+    days = [date(2026, 1, 1) + timedelta(days=i) for i in range(len(moves))]
+    panel = pl.DataFrame({"date": days, "symbol": ["A"] * len(days), "next_lr": moves})
+    plain, buffered = market_trend(panel, 3), market_trend(panel, 3, band=0.02)
+    assert switches(buffered) < switches(plain)
+    assert not buffered["on"][-1]  # a real fall still takes the book to cash
+    assert market_trend(panel, 3, 0.0)["on"].to_list() == plain["on"].to_list()

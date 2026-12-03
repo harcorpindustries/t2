@@ -66,16 +66,39 @@ def rebalance(
     return keep_l, keep_s, new_l, new_s[: k - len(keep_s)]
 
 
-def market_trend(panel: pl.DataFrame, days: int) -> pl.DataFrame:
+def market_trend(panel: pl.DataFrame, days: int, band: float = 0.0) -> pl.DataFrame:
     """date -> on: the equal-weight market index (all stocks in `panel`) is at or above its `days`-day average.
 
     Known at day t's close, so it can decide day t's orders: the index at t sums the market's close-to-close returns
     up to t (next_lr of day t-1). Days before the average exists count as on.
+
+    `band` > 0 adds a buffer against flip-flopping around the line: once invested, the book only goes to cash when
+    the index closes more than `band` below its average; once in cash, it comes back when the index closes at or
+    above the average.
     """
     m = panel.group_by("date").agg(pl.col("next_lr").mean().alias("m")).sort("date")
     idx = pl.col("m").fill_null(0).cum_sum().shift(1).fill_null(0)
     ma = idx.rolling_mean(days, min_samples=days)
-    return m.select("date", (ma.is_null() | (idx >= ma)).alias("on"))
+    gap = m.select("date", (idx - ma).alias("gap"))  # log distance from the average
+    if band <= 0:
+        return gap.select("date", (pl.col("gap").is_null() | (pl.col("gap") >= 0)).alias("on"))
+    floor = math.log(1 - band)
+    on, out = True, []
+    for g in gap["gap"].to_list():
+        if g is None:
+            on = True
+        elif on and g < floor:
+            on = False
+        elif not on and g >= 0:
+            on = True
+        out.append(on)
+    return gap.select("date").with_columns(pl.Series("on", out, dtype=pl.Boolean))
+
+
+def switches(trend: pl.DataFrame) -> int:
+    """How many times the filter changed state (each one is a full sell-out or buy-in of the book)."""
+    on = trend.sort("date")["on"]
+    return int((on != on.shift(1)).fill_null(False).sum())
 
 
 def run_book(df: pl.DataFrame, cfg: HoldConfig) -> pl.DataFrame:
