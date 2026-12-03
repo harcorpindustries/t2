@@ -175,6 +175,8 @@ def book() -> dict:
         ranks = dict(zip(latest["symbol"].to_list(), latest["rank"].to_list(), strict=True))
         if cfg.get("market_filter") and "market_on" in latest.columns and latest["market_on"][0] is not None:
             market = {"on": bool(latest["market_on"][0]), "date": str(latest["date"][0])}
+            for k, col in (("gap_pct", "market_gap_pct"), ("band", "market_band")):
+                market[k] = latest[col][0] if col in latest.columns else None
     sec = _safe(sectors, {})
     today = ins.now_ist().date()
     for p in positions:

@@ -692,22 +692,28 @@ def cmd_compare(a: argparse.Namespace) -> None:
     from t2.models.champion import CHAMPIONS
 
     live_filter = CHAMPIONS[a.book].market_filter
+    live_band = CHAMPIONS[a.book].market_band
     # each candidate's book as it trades live (its book's market filter): promotion judges drops on this, and
     # its daily series is what the paper book is checked against
     for name, r in [("Neural", res["neural"]), ("LightGBM champion", res["lightgbm"])] + [
         (f"Blend {w:.0%} neural", res["blends"][f"{w:g}"]) for w in BLENDS
     ]:
-        r["traded"] = book_stats(scored[name], panel, hold, market=live_filter) if live_filter else r["book"]
+        r["traded"] = (
+            book_stats(scored[name], panel, hold, market=live_filter, band=live_band) if live_filter else r["book"]
+        )
         # one top-5 book's worst drop swings with a few different picks; the average over book sizes does not
         r["risk_drawdown"] = sum(
-            book_stats(scored[name], panel, hold | {"k": k}, market=live_filter)["overall"]["max_drawdown"]
+            book_stats(scored[name], panel, hold | {"k": k}, market=live_filter, band=live_band)["overall"][
+                "max_drawdown"
+            ]
             for k in RISK_KS
         ) / len(RISK_KS)
     res["stops"] = {
         "market_filter": live_filter,
         "by": {
             str(st): {
-                name: book_stats(p, panel, hold, market=live_filter, stop=st)["overall"] for name, p in scored.items()
+                name: book_stats(p, panel, hold, market=live_filter, stop=st, band=live_band)["overall"]
+                for name, p in scored.items()
             }
             for st in (0.0, *STOPS)
         },
@@ -777,6 +783,7 @@ def cmd_compare(a: argparse.Namespace) -> None:
                 f"{f['invested_days']:.0%} |"
             )
     filt = f"{live_filter}-day market filter" if live_filter else "no market filter"
+    filt += f", {live_band:.0%} buffer" if live_filter and live_band else ""
     lines += [
         "",
         f"Stop-loss per position ({a.book} book as traded: {filt}; a stopped stock waits 20 sessions)",

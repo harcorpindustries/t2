@@ -66,6 +66,15 @@ def rebalance(
     return keep_l, keep_s, new_l, new_s[: k - len(keep_s)]
 
 
+def market_gap(panel: pl.DataFrame, days: int) -> pl.DataFrame:
+    """date -> gap: log distance of the equal-weight market index from its `days`-day average (null before the
+    average exists). exp(gap) - 1 is the distance in percent."""
+    m = panel.group_by("date").agg(pl.col("next_lr").mean().alias("m")).sort("date")
+    idx = pl.col("m").fill_null(0).cum_sum().shift(1).fill_null(0)
+    ma = idx.rolling_mean(days, min_samples=days)
+    return m.select("date", (idx - ma).alias("gap"))
+
+
 def market_trend(panel: pl.DataFrame, days: int, band: float = 0.0) -> pl.DataFrame:
     """date -> on: the equal-weight market index (all stocks in `panel`) is at or above its `days`-day average.
 
@@ -76,10 +85,7 @@ def market_trend(panel: pl.DataFrame, days: int, band: float = 0.0) -> pl.DataFr
     the index closes more than `band` below its average; once in cash, it comes back when the index closes at or
     above the average.
     """
-    m = panel.group_by("date").agg(pl.col("next_lr").mean().alias("m")).sort("date")
-    idx = pl.col("m").fill_null(0).cum_sum().shift(1).fill_null(0)
-    ma = idx.rolling_mean(days, min_samples=days)
-    gap = m.select("date", (idx - ma).alias("gap"))  # log distance from the average
+    gap = market_gap(panel, days)
     if band <= 0:
         return gap.select("date", (pl.col("gap").is_null() | (pl.col("gap") >= 0)).alias("on"))
     floor = math.log(1 - band)
