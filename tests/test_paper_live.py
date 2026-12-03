@@ -308,3 +308,14 @@ def test_open_summary_shows_the_dry_run():
         }
     )
     assert "real orders (dry run): 3 built, 0 rejected" in msg and "+5.2 bps" in msg
+
+
+def test_many_orders_are_paced_under_the_per_second_limit(tmp_path, monkeypatch):
+    from dataclasses import replace
+
+    monkeypatch.setattr(pl_live, "DATA", tmp_path)
+    monkeypatch.setattr(pl_live, "latest_signals", lambda today, folder="signals": signals(list("ABCDEFGH")))
+    lim = replace(delivery_cfg().risk, max_orders_per_sec=2)
+    c = replace(delivery_cfg(), capital=60_000, k=5, exit_k=6, risk=lim)  # room for five 10k buys plus charges
+    r = run_open(connect(tmp_path / "paper.db"), c, quotes({}), NOW)
+    assert r["filled"] == 5 and r["blocked"] == 0  # five orders at 2 per second: none blocked by the rate limit

@@ -302,7 +302,9 @@ def run_open(
         side = Side.BUY if it["qty"] > 0 else Side.SELL
         price = fill_price(live[s], side, cfg.slippage_bps)
         kind, product = cfg.kind_product
-        order = Order(contract(s, cfg), side, abs(it["qty"]), price, product, now + timedelta(milliseconds=250 * n))
+        # orders go out paced to the risk manager's per-second limit (they were 250 ms apart and tripped a 2/s limit)
+        sent_at = now + timedelta(seconds=n / max(cfg.risk.max_orders_per_sec, 1) + 0.01 * n)
+        order = Order(contract(s, cfg), side, abs(it["qty"]), price, product, sent_at)
         decision = risk.check(order, book)
         if not decision.ok:
             con.execute("insert into events values (?,?,?)", (now.isoformat(), "blocked", f"{s}: {decision.reason}"))
