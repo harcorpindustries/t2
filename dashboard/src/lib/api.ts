@@ -184,7 +184,7 @@ export type Book = {
   kill: Kill;
   vs_backtest: VsBacktest | null;
   /** The market trend filter from the latest signals: off = the book sells everything and waits in cash. */
-  market: { on: boolean; date: string } | null;
+  market: { on: boolean; date: string; gap_pct?: number | null; band?: number | null } | null;
 };
 
 /** The paper book's first N days against every N-day stretch of the live setup's backtest (returns on money invested). */

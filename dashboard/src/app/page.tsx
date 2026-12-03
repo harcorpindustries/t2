@@ -116,8 +116,8 @@ export default function Overview() {
         <Tile label="Positions" value={`${longs + shorts}`} loading={loading}
           note={shorts ? `${longs} long · ${shorts} short` : `open P&L ${signedRupees(open)}`} />
         <Tile label="Cash free" value={compactRupees(data?.cash)} loading={loading}
-          note={data?.market && !data.market.on ? "market filter: in cash"
-            : data?.cash != null && data.equity ? `${pct(data.cash / data.equity, 0, false)} of equity${data?.market ? " · filter: invested" : ""}` : undefined} />
+          note={data?.market && !data.market.on ? `market filter: in cash${filterWhere(data.market)}`
+            : data?.cash != null && data.equity ? `${pct(data.cash / data.equity, 0, false)} of equity${data?.market ? ` · filter: invested${filterWhere(data.market)}` : ""}` : undefined} />
         <Tile label="Charges paid" value={rupees(data?.stats?.charges)} loading={loading}
           note={data?.stats?.cost_drag != null ? `${pct(data.stats.cost_drag, 2, false)} of capital` : undefined} />
         <VsBacktestTile v={data?.vs_backtest ?? null} loading={loading} />
@@ -177,4 +177,12 @@ export default function Overview() {
       </div>
     </>
   );
+}
+
+/** "(market +0.3% vs its average, out below -1%)" for the market filter note. */
+function filterWhere(m: { gap_pct?: number | null; band?: number | null }): string {
+  if (m.gap_pct == null) return "";
+  const gap = `${m.gap_pct >= 0 ? "+" : ""}${m.gap_pct.toFixed(1)}%`;
+  const out = m.band ? `, out below -${(m.band * 100).toFixed(0)}%` : "";
+  return ` (market ${gap} vs its average${out})`;
 }

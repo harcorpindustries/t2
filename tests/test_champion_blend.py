@@ -48,6 +48,23 @@ def test_market_on_matches_the_backtest_rule():
 
     days = [date(2024, 1, 1) + timedelta(days=i) for i in range(30)]
     full = pl.DataFrame({"date": days, "symbol": ["A"] * 30, "next_lr": [0.01] * 20 + [-0.05] * 10})
-    assert market_on(full, days[15], 5) is True
-    assert market_on(full, days[25], 5) is False
-    assert market_on(full, date(2030, 1, 1), 5) is True  # unknown session: invested
+    on, gap = market_on(full, days[15], 5)
+    assert on is True and gap is not None and gap > 0
+    on, gap = market_on(full, days[25], 5)
+    assert on is False and gap is not None and gap < 0
+    assert market_on(full, date(2030, 1, 1), 5) == (True, None)  # unknown session: invested
+
+
+def test_market_band_holds_through_a_small_dip():
+    from datetime import date, timedelta
+
+    from t2.models.champion import market_on
+
+    moves = [0.01] * 20 + [-0.004] * 4 + [-0.05] * 5
+    days = [date(2024, 1, 1) + timedelta(days=i) for i in range(len(moves))]
+    full = pl.DataFrame({"date": days, "symbol": ["A"] * len(moves), "next_lr": moves})
+    small_dip = days[23]  # the index has just slipped under its 5-day average
+    assert market_on(full, small_dip, 5)[0] is False
+    on, gap = market_on(full, small_dip, 5, band=0.01)
+    assert on is True and gap is not None and -1 < gap < 0
+    assert market_on(full, days[-1], 5, band=0.01)[0] is False  # a real fall still goes to cash

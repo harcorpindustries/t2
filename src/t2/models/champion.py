@@ -41,6 +41,7 @@ class Champion:
     signals: str  # dataset folder
     blend: bool = False  # rank-blend in the neural model at the promoted weight (t2.models.promote)
     market_filter: int = 0  # days of the market trend filter stamped on the signals (0 = none)
+    market_band: float = 0.0  # buffer: to cash only when the market closes this far below its average
 
 
 CHAMPIONS = {
@@ -227,15 +228,25 @@ def lots(root: Path, session: date) -> pl.DataFrame:
     )
 
 
-def market_on(full: pl.DataFrame, session: date, days: int) -> bool:
-    """The market trend filter for orders on the next session: is the equal-weight market index at `session`'s
-    close at or above its `days`-day average? Same rule as the backtest (t2.backtest.holding.market_trend)."""
-    from t2.backtest.holding import market_trend
+def market_on(full: pl.DataFrame, session: date, days: int, band: float = 0.0) -> tuple[bool, float | None]:
+    """The market trend filter for orders on the next session, and how far the market is from its average.
 
-    t = market_trend(full, days).filter(pl.col("date") == session)
+    Invested while the equal-weight market index is at or above its `days`-day average; with a `band`, an invested
+    book only goes to cash below average x (1 - band). Same rule as the backtest (t2.backtest.holding.market_trend).
+    Returns (on, distance from the average in percent at `session`'s close).
+    """
+    import math
+
+    from t2.backtest.holding import market_gap, market_trend
+
+    t = market_trend(full, days, band).filter(pl.col("date") == session)
     on = bool(t["on"][0]) if t.height else True
-    print(f"market filter ({days} days) at {session}: {'invested' if on else 'in cash'}")
-    return on
+    g = market_gap(full, days).filter(pl.col("date") == session)
+    gap = round((math.exp(g["gap"][0]) - 1) * 100, 2) if g.height and g["gap"][0] is not None else None
+    buf = f", buffer {band:.0%}" if band else ""
+    where = f", market {gap:+.2f}% vs its average" if gap is not None else ""
+    print(f"market filter ({days} days{buf}) at {session}: {'invested' if on else 'in cash'}{where}")
+    return on, gap
 
 
 def cmd_signals(data: Path, name: str, max_age_days: int) -> None:
@@ -256,9 +267,12 @@ def cmd_signals(data: Path, name: str, max_age_days: int) -> None:
         pl.lit(meta["code_commit"]).alias("model_commit"),
     )
     if ch.market_filter:
+        on, gap = market_on(full, session, ch.market_filter, ch.market_band)
         sig = sig.with_columns(
-            pl.lit(market_on(full, session, ch.market_filter)).alias("market_on"),
+            pl.lit(on).alias("market_on"),
             pl.lit(ch.market_filter).alias("market_days"),
+            pl.lit(gap, dtype=pl.Float64).alias("market_gap_pct"),
+            pl.lit(ch.market_band, dtype=pl.Float64).alias("market_band"),
         )
     missing = sig.filter(pl.col("lot_size").is_null()).height
     print(f"signals for {session} ({used}): {sig.height} stocks ({missing} without a futures lot)")

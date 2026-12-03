@@ -531,6 +531,7 @@ CASH_BOOK = {"k": 5, "exit_k": 200, "notional": 48_000.0, "long_only": True, "ve
 MARKET_FILTERS = (100, 200)  # days of the market trend filter tried on every book (0 = always invested)
 RISK_KS = (5, 10, 20)  # book sizes whose worst drops (as traded) are averaged for the promotion risk check
 STOPS = (0.10, 0.15)  # per-position stop-losses tried on the book as it trades (with its live market filter)
+BANDS = (0.0, 0.01, 0.02)  # buffers below the market average before the filter goes to cash (against flip-flopping)
 
 
 def book_setup(book: str) -> tuple[Config, dict]:
@@ -550,7 +551,12 @@ def book_setup(book: str) -> tuple[Config, dict]:
 
 
 def book_stats(
-    preds: pl.DataFrame, panel: pl.DataFrame, hold: dict | None = None, market: int = 0, stop: float = 0.0
+    preds: pl.DataFrame,
+    panel: pl.DataFrame,
+    hold: dict | None = None,
+    market: int = 0,
+    stop: float = 0.0,
+    band: float = 0.0,
 ) -> dict:
     """The book's walk-forward results; `market` > 0 adds the market trend filter of that many days. `daily` keeps
     each day's net return, so live results can be checked against the backtest's range."""
@@ -561,7 +567,9 @@ def book_stats(
         panel.select("date", "symbol", "close", "y1", *eod.NEXT), on=["date", "symbol"]
     )
     if market:
-        df = df.join(market_trend(panel, market), on="date", how="left").with_columns(pl.col("on").fill_null(True))
+        df = df.join(market_trend(panel, market, band), on="date", how="left").with_columns(
+            pl.col("on").fill_null(True)
+        )
     daily = run_book(df, HoldConfig(**(hold or CASH_BOOK), stop=stop))
     return {
         "overall": stats(daily),
@@ -684,26 +692,47 @@ def cmd_compare(a: argparse.Namespace) -> None:
     from t2.models.champion import CHAMPIONS
 
     live_filter = CHAMPIONS[a.book].market_filter
+    live_band = CHAMPIONS[a.book].market_band
     # each candidate's book as it trades live (its book's market filter): promotion judges drops on this, and
     # its daily series is what the paper book is checked against
     for name, r in [("Neural", res["neural"]), ("LightGBM champion", res["lightgbm"])] + [
         (f"Blend {w:.0%} neural", res["blends"][f"{w:g}"]) for w in BLENDS
     ]:
-        r["traded"] = book_stats(scored[name], panel, hold, market=live_filter) if live_filter else r["book"]
+        r["traded"] = (
+            book_stats(scored[name], panel, hold, market=live_filter, band=live_band) if live_filter else r["book"]
+        )
         # one top-5 book's worst drop swings with a few different picks; the average over book sizes does not
         r["risk_drawdown"] = sum(
-            book_stats(scored[name], panel, hold | {"k": k}, market=live_filter)["overall"]["max_drawdown"]
+            book_stats(scored[name], panel, hold | {"k": k}, market=live_filter, band=live_band)["overall"][
+                "max_drawdown"
+            ]
             for k in RISK_KS
         ) / len(RISK_KS)
     res["stops"] = {
         "market_filter": live_filter,
         "by": {
             str(st): {
-                name: book_stats(p, panel, hold, market=live_filter, stop=st)["overall"] for name, p in scored.items()
+                name: book_stats(p, panel, hold, market=live_filter, stop=st, band=live_band)["overall"]
+                for name, p in scored.items()
             }
             for st in (0.0, *STOPS)
         },
     }
+
+    if live_filter:
+        from t2.backtest.holding import market_trend, switches
+
+        res["bands"] = {
+            "market_filter": live_filter,
+            "switches_per_year": {},
+            "by": {},
+        }
+        for bd in BANDS:
+            tr = market_trend(panel, live_filter, bd).filter(pl.col("date").dt.year().is_in(years))
+            res["bands"]["switches_per_year"][f"{bd:g}"] = switches(tr) / len(years)
+            res["bands"]["by"][f"{bd:g}"] = {
+                name: book_stats(p, panel, hold, market=live_filter, band=bd)["overall"] for name, p in scored.items()
+            }
 
     primary = res["blends"][f"{BLENDS[0]:g}"]
     res["verdict"] = (
@@ -754,6 +783,7 @@ def cmd_compare(a: argparse.Namespace) -> None:
                 f"{f['invested_days']:.0%} |"
             )
     filt = f"{live_filter}-day market filter" if live_filter else "no market filter"
+    filt += f", {live_band:.0%} buffer" if live_filter and live_band else ""
     lines += [
         "",
         f"Stop-loss per position ({a.book} book as traded: {filt}; a stopped stock waits 20 sessions)",
@@ -769,6 +799,24 @@ def cmd_compare(a: argparse.Namespace) -> None:
                 f"| {name if float(st) == 0 else ''} | {label} | {f['annual_return']:+.1%} | {f['sharpe']:.2f} | "
                 f"{f['max_drawdown']:.1%} | {f['trades_per_day']:.2f} |"
             )
+    if "bands" in res:
+        sw = res["bands"]["switches_per_year"]
+        lines += [
+            "",
+            f"Buffer on the {live_filter}-day market filter ({a.book} book as traded): go to cash only when the market "
+            "closes more than the buffer below its average; come back at the average",
+            "",
+            "| | buffer | switches/yr | annual | Sharpe | max drawdown | days invested | trades/day |",
+            "|---|---|---|---|---|---|---|---|",
+        ]
+        for name, _ in rows:
+            for bd, by in res["bands"]["by"].items():
+                f = by[name]
+                lines.append(
+                    f"| {name if float(bd) == 0 else ''} | {'none' if float(bd) == 0 else f'{float(bd):.0%}'} | "
+                    f"{sw[bd]:.1f} | {f['annual_return']:+.1%} | {f['sharpe']:.2f} | {f['max_drawdown']:.1%} | "
+                    f"{f['invested_days']:.0%} | {f['trades_per_day']:.2f} |"
+                )
     cols = list(ic_years)
     lines += ["", "| year | " + " | ".join(f"{c} IC" for c in cols) + " |", "|---" * (len(cols) + 1) + "|"]
     for y in years:

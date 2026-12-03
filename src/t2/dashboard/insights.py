@@ -251,7 +251,9 @@ def signal_history(cache: Path, folder: str, last_n: int = 90) -> pl.DataFrame:
         p = local if local.exists() and i < len(files) - 1 else hf_store.download(path, cache)
         if p:
             df = pl.read_parquet(p)
-            keep = ["date", "symbol", "rank", "score", "close"] + [c for c in ("market_on",) if c in df.columns]
+            keep = ["date", "symbol", "rank", "score", "close"] + [
+                c for c in ("market_on", "market_gap_pct", "market_band") if c in df.columns
+            ]
             frames.append(df.select(keep))
     if not frames:
         return pl.DataFrame()
