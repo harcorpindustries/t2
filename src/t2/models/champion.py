@@ -59,6 +59,7 @@ CHAMPIONS = {
         "signals-cash",
         blend=True,  # the weight is promoted automatically (live/cash.json on the model repo)
         market_filter=200,  # 2026-12-02 comparison: worst drop -36% -> -14%, Sharpe 1.90 -> 1.85
+        market_band=0.01,  # 2026-12-04: switches 7.9 -> 4.9 a year, annual +30.7% -> +30.9%, worst -13.5% -> -12.5%
     ),
 }
 
